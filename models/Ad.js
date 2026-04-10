@@ -1,0 +1,33 @@
+import mongoose from "mongoose";
+
+const adSchema = new mongoose.Schema(
+    {
+        title: String,
+        price: Number,
+        category: String,
+
+        description: String,
+            images: [String], // 🔥 multiple images
+
+
+        // 🔥 ADD THESE FIELDS
+        brand: String,
+        model: String,
+        year: String,
+        mileage: String,
+        engine: String,
+        condition: String,
+        type: String,
+
+        location: String,
+        contactNumber: String,
+
+        user: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "User",
+        },
+    },
+    { timestamps: true }
+);
+
+export default mongoose.model("Ad", adSchema);
