@@ -1,72 +1,166 @@
 import User from "../models/User.js";
-import bcrypt from "bcrypt";
+import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
+import { sendOtpSMS } from "../utils/sendOtp.js";
 
-// REGISTER
-export const register = async (req, res) => {
-    try {
-        const { name, mobile, password } = req.body;
+// 🔥 SEND OTP
+export const sendOTP = async (req, res) => {
+    const { phone } = req.body;
 
-        const userExists = await User.findOne({ mobile });
-        if (userExists) {
-            return res.status(400).json({ message: "User already exists" });
-        }
+    const otp = Math.floor(1000 + Math.random() * 9000);
 
-        const hashedPassword = await bcrypt.hash(password, 10);
+    let user = await User.findOne({ phone });
 
-        const user = await User.create({
-            name,
-            mobile,
-            password: hashedPassword
-        });
-
-        res.json(user);
-
-    } catch (error) {
-        res.status(500).json({ message: error.message });
+    if (!user) {
+        user = new User({ phone });
     }
+
+    user.otp = otp;
+    user.otpExpires = Date.now() + 5 * 60 * 1000;
+
+    await user.save();
+
+    // ✅ SEND SMS
+    await sendOtpSMS(phone, otp);
+
+    res.json({ message: "OTP sent" });
 };
 
-// LOGIN
-export const login = async (req, res) => {
-    try {
-        const { mobile, password } = req.body;
+// 🔥 VERIFY OTP
+export const verifyOTP = async (req, res) => {
+    const { phone, otp } = req.body;
 
-        const user = await User.findOne({ mobile });
-        if (!user) {
-            return res.status(400).json({ message: "User not found" });
-        }
+    const user = await User.findOne({ phone });
 
-        const isMatch = await bcrypt.compare(password, user.password);
-        if (!isMatch) {
-            return res.status(400).json({ message: "Invalid credentials" });
-        }
-
-        const token = jwt.sign(
-            { id: user._id },
-            process.env.JWT_SECRET,
-            { expiresIn: "7d" }
-        );
-
-        res.json({
-            token,
-            user: {
-                id: user._id,
-                name: user.name,
-                mobile: user.mobile
-            }
-        });
-
-    } catch (error) {
-        res.status(500).json({ message: error.message });
+    if (!user || user.otp != otp) {
+        return res.status(400).json({ message: "Invalid OTP" });
     }
+
+    if (user.otpExpires < Date.now()) {
+        return res.status(400).json({ message: "OTP expired" });
+    }
+
+    res.json({ message: "OTP verified" });
+};
+
+// 🔥 REGISTER
+export const registerUser = async (req, res) => {
+    const { firstName, lastName, phone, password } = req.body;
+
+    // 🔥 CHECK IF PHONE EXISTS
+    const existingUser = await User.findOne({ phone });
+
+    if (existingUser && existingUser.password) {
+        return res.status(400).json({
+            message: "Phone number already registered",
+        });
+    }
+
+    const user = await User.findOne({ phone });
+
+    if (!user) {
+        return res.status(400).json({ message: "Send OTP first" });
+    }
+
+    const hashed = await bcrypt.hash(password, 10);
+
+    user.firstName = firstName;
+    user.lastName = lastName;
+    user.password = hashed;
+
+    await user.save();
+
+    const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET);
+
+    res.json({ token, user });
+};
+
+// 🔥 LOGIN
+export const loginUser = async (req, res) => {
+    const { phone, password } = req.body;
+
+    const user = await User.findOne({ phone });
+
+    if (!user) {
+        return res.status(400).json({ message: "User not found" });
+    }
+
+    // 🔥 ADD THIS CHECK
+    if (!user.password) {
+        return res.status(400).json({
+            message: "Account not completed. Please signup first.",
+        });
+    }
+
+    const isMatch = await bcrypt.compare(password, user.password);
+
+    if (!isMatch) {
+        return res.status(400).json({ message: "Invalid password" });
+    }
+
+    const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET);
+
+    res.json({ token, user });
+};
+
+
+export const resetPassword = async (req, res) => {
+    const { phone, password } = req.body;
+
+    const user = await User.findOne({ phone });
+
+    if (!user) {
+        return res.status(400).json({ message: "User not found" });
+    }
+
+    const hashed = await bcrypt.hash(password, 10);
+
+    user.password = hashed;
+    await user.save();
+
+    res.json({ message: "Password updated" });
 };
 
 export const getProfile = async (req, res) => {
     try {
         const user = await User.findById(req.user.id).select("-password");
+
+        if (!user) {
+            return res.status(404).json({ message: "User not found" });
+        }
+
         res.json(user);
     } catch (error) {
         res.status(500).json({ message: error.message });
     }
+};
+
+export const updateProfile = async (req, res) => {
+    const { firstName, lastName, phone } = req.body;
+
+    const user = await User.findById(req.user.id);
+
+    if (!user) {
+        return res.status(404).json({ message: "User not found" });
+    }
+
+    // 🔥 CHECK PHONE DUPLICATE
+    if (phone && phone !== user.phone) {
+        const existing = await User.findOne({ phone });
+
+        if (existing) {
+            return res.status(400).json({
+                message: "Phone number already in use",
+            });
+        }
+
+        user.phone = phone;
+    }
+
+    user.firstName = firstName;
+    user.lastName = lastName;
+
+    await user.save();
+
+    res.json(user);
 };

@@ -1,19 +1,19 @@
 import mongoose from "mongoose";
 
-const userSchema = new mongoose.Schema({
-    name: {
-        type: String,
-        required: true
+const userSchema = new mongoose.Schema(
+    {
+        firstName: String,
+        lastName: String,
+        phone: {
+            type: String,
+            unique: true,
+            required: true,
+        },
+        password: String,
+        otp: String,
+        otpExpires: Date,
     },
-    mobile: {
-        type: String,
-        unique: true,
-        required: true
-    },
-    password: {
-        type: String,
-        required: true
-    }
-}, { timestamps: true });
+    { timestamps: true }
+);
 
 export default mongoose.model("User", userSchema);

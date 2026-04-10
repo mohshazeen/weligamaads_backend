@@ -67,3 +67,56 @@ export const getMyAds = async (req, res) => {
         res.status(500).json({ message: error.message });
     }
 };
+
+export const updateAd = async (req, res) => {
+    try {
+        const ad = await Ad.findById(req.params.id);
+
+        if (!ad) {
+            return res.status(404).json({ message: "Ad not found" });
+        }
+
+        // 🔒 AUTH CHECK
+        if (ad.user.toString() !== req.user.id) {
+            return res.status(401).json({ message: "Not authorized" });
+        }
+
+        // 🔥 EXISTING IMAGES FROM FRONTEND
+        const existingImages = JSON.parse(req.body.existingImages || "[]");
+
+        let images = [...existingImages];
+
+        // 🔥 NEW UPLOADED IMAGES
+        if (req.files && req.files.length > 0) {
+            const newImages = req.files.map(file => `uploads/${file.filename}`);
+            images = [...images, ...newImages];
+        }
+
+        // 🔥 UPDATE FIELDS
+        const updateData = {
+            title: req.body.title,
+            price: req.body.price,
+            condition: req.body.condition,
+            type: req.body.type,
+            brand: req.body.brand,
+            model: req.body.model,
+            year: req.body.year,
+            mileage: req.body.mileage,
+            engine: req.body.engine,
+            description: req.body.description,
+            location: req.body.location,
+            images: images, // ✅ ONLY THIS controls images
+        };
+
+        const updatedAd = await Ad.findByIdAndUpdate(
+            req.params.id,
+            updateData,
+            { new: true }
+        );
+
+        res.json(updatedAd);
+
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
