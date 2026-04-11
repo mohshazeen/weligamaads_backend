@@ -2,32 +2,52 @@ import express from "express";
 import mongoose from "mongoose";
 import cors from "cors";
 import dotenv from "dotenv";
+import path from "path";
 
 import authRoutes from "./routes/authRoutes.js";
 import adRoutes from "./routes/adRoutes.js";
-import path from "path";
-
 
 dotenv.config();
 
 const app = express();
 
-// middleware
-app.use(cors());
+// 🔥 CORS FIX (IMPORTANT)
+app.use(cors({
+    origin: [
+        "http://localhost:5173", // local frontend
+        "https://weligamaads-frontend.vercel.app" // future frontend deploy
+    ],
+    methods: ["GET", "POST", "PUT", "DELETE"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+    credentials: true
+}));
+
+// 🔥 HANDLE PREFLIGHT REQUESTS
+app.options("*", cors());
+
+// 🔥 BODY PARSER
 app.use(express.json());
 
-// routes
-app.use("/api/auth", authRoutes);
-app.use("/api/ads", adRoutes);
+// 🔥 STATIC FILES (IMAGES)
 app.use("/uploads", express.static(path.join(process.cwd(), "uploads")));
 
+// 🔥 ROUTES
+app.use("/api/auth", authRoutes);
+app.use("/api/ads", adRoutes);
 
-// DB
+// 🔥 DB CONNECTION
 mongoose.connect(process.env.MONGO_URI)
     .then(() => console.log("✅ MongoDB Connected"))
-    .catch(err => console.log(err));
+    .catch(err => console.log("❌ DB ERROR:", err));
 
-// server
-app.listen(5000, () => {
-    console.log("🚀 Server running on port 5000");
+// 🔥 ROOT ROUTE (OPTIONAL)
+app.get("/", (req, res) => {
+    res.send("🚀 API is running...");
+});
+
+// 🔥 SERVER
+const PORT = process.env.PORT || 5000;
+
+app.listen(PORT, () => {
+    console.log(`🚀 Server running on port ${PORT}`);
 });
