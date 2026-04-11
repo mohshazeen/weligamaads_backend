@@ -15,7 +15,7 @@ export const createAd = async (req, res) => {
 
         const ad = await Ad.create({
             ...req.body,
-            user: req.user.id,
+            user: req.user._id,
 
             // ✅ auto user contact
             contactNumber: req.user.contactNumber,
@@ -61,7 +61,7 @@ export const deleteAd = async (req, res) => {
 
 export const getMyAds = async (req, res) => {
     try {
-        const ads = await Ad.find({ user: req.user.id });
+        const ads = await Ad.find({ user: req.user._id });
         res.json(ads);
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -76,45 +76,46 @@ export const updateAd = async (req, res) => {
             return res.status(404).json({ message: "Ad not found" });
         }
 
-        // 🔒 AUTH CHECK
         if (ad.user.toString() !== req.user.id) {
             return res.status(401).json({ message: "Not authorized" });
         }
 
-        // 🔥 EXISTING IMAGES FROM FRONTEND
-        const existingImages = JSON.parse(req.body.existingImages || "[]");
+        // 🔥 START FROM DB IMAGES
+        let images = [...ad.images];
 
-        let images = [...existingImages];
+        // 🗑️ REMOVE selected images
+        if (req.body.removeImages) {
+            const removeList = Array.isArray(req.body.removeImages)
+                ? req.body.removeImages
+                : [req.body.removeImages];
 
-        // 🔥 NEW UPLOADED IMAGES
+            images = images.filter(img => !removeList.includes(img));
+        }
+
+        // ➕ ADD new images
         if (req.files && req.files.length > 0) {
             const newImages = req.files.map(file => `uploads/${file.filename}`);
             images = [...images, ...newImages];
         }
 
         // 🔥 UPDATE FIELDS
-        const updateData = {
-            title: req.body.title,
-            price: req.body.price,
-            condition: req.body.condition,
-            type: req.body.type,
-            brand: req.body.brand,
-            model: req.body.model,
-            year: req.body.year,
-            mileage: req.body.mileage,
-            engine: req.body.engine,
-            description: req.body.description,
-            location: req.body.location,
-            images: images, // ✅ ONLY THIS controls images
-        };
+        ad.title = req.body.title;
+        ad.price = req.body.price;
+        ad.condition = req.body.condition;
+        ad.type = req.body.type;
+        ad.brand = req.body.brand;
+        ad.model = req.body.model;
+        ad.year = req.body.year;
+        ad.mileage = req.body.mileage;
+        ad.engine = req.body.engine;
+        ad.description = req.body.description;
+        ad.location = req.body.location;
 
-        const updatedAd = await Ad.findByIdAndUpdate(
-            req.params.id,
-            updateData,
-            { new: true }
-        );
+        ad.images = images;
 
-        res.json(updatedAd);
+        await ad.save();
+
+        res.json(ad);
 
     } catch (error) {
         res.status(500).json({ message: error.message });

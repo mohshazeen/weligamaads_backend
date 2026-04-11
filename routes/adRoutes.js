@@ -26,9 +26,10 @@ const upload = multer({ storage });
 router.get("/", getAds);
 router.get("/my-ads", protect, getMyAds);
 router.get("/:id", getAdById);
-router.put("/:id", protect, updateAd);
 
-// ✅ SINGLE clean POST route
+// 🔥 IMPORTANT: add upload here for update
+router.put("/:id", protect, upload.array("images", 5), updateAd);
+
 router.post("/", protect, upload.array("images", 5), createAd);
 
 router.delete("/:id", protect, deleteAd);
