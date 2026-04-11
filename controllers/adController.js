@@ -51,7 +51,7 @@ export const deleteAd = async (req, res) => {
 
     if (!ad) return res.status(404).json({ message: "Ad not found" });
 
-    if (ad.user.toString() !== req.user.id) {
+    if (ad.user._id.toString() !== req.user._id.toString()) {
         return res.status(401).json({ message: "Not authorized" });
     }
 
@@ -61,7 +61,8 @@ export const deleteAd = async (req, res) => {
 
 export const getMyAds = async (req, res) => {
     try {
-        const ads = await Ad.find({ user: req.user._id });
+        const ads = await Ad.find({ user: req.user._id })
+            .populate("user", "name email");
         res.json(ads);
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -70,7 +71,8 @@ export const getMyAds = async (req, res) => {
 
 export const updateAd = async (req, res) => {
     try {
-        const ad = await Ad.findById(req.params.id);
+        const ad = await Ad.findById(req.params.id)
+            .populate("user", "name email");
 
         if (!ad) {
             return res.status(404).json({ message: "Ad not found" });
