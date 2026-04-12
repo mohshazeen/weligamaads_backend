@@ -3,7 +3,7 @@ import mongoose from "mongoose";
 import cors from "cors";
 import dotenv from "dotenv";
 import path from "path";
-
+import startAutoPublishAds from "./utils/autoPublishAds.js";
 import authRoutes from "./routes/authRoutes.js";
 import adRoutes from "./routes/adRoutes.js";
 
@@ -44,7 +44,7 @@ mongoose.connect(process.env.MONGO_URI)
 app.get("/", (req, res) => {
     res.send("🚀 API is running...");
 });
-
+startAutoPublishAds();
 // 🔥 SERVER
 const PORT = process.env.PORT || 5000;
 

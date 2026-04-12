@@ -17,17 +17,22 @@ export const createAd = async (req, res) => {
             ...req.body,
             user: req.user._id,
 
-            // ✅ auto user contact
             contactNumber: req.user.contactNumber,
 
-            // 🔥 NEW FIELD
             images: imagePaths,
-
-            // ✅ fallback for old system (optional)
             image: imagePaths[0] || null,
+
+            // 🔥 ADD THIS LINE
+            status: "pending",
+
+            // ✅ future time (independent of timezone issues)
+            publishAt: new Date(Date.now() + 2 * 60 * 1000)
         });
 
-        res.status(201).json(ad);
+        res.status(201).json({
+            message: "Your ad is under review. It will take 1–3 hours to approve.",
+            ad
+        });
     } catch (error) {
         res.status(500).json({ message: error.message });
     }
@@ -35,7 +40,9 @@ export const createAd = async (req, res) => {
 
 // GET ALL ADS
 export const getAds = async (req, res) => {
-    const ads = await Ad.find().populate("user", "name");
+    const ads = await Ad.find({ status: "approved" })
+        .populate("user", "name");
+
     res.json(ads);
 };
 
