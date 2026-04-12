@@ -41,7 +41,7 @@ export const createAd = async (req, res) => {
 // GET ALL ADS
 export const getAds = async (req, res) => {
     const ads = await Ad.find({ status: "approved" })
-        .populate("user", "name");
+        .populate("user", "firstName lastName")
 
     res.json(ads);
 };
