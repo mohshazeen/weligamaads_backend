@@ -6,7 +6,8 @@ import {
     getAdById,
     deleteAd,
     getMyAds,
-    updateAd
+    updateAd,
+    getAdsByUser
 } from "../controllers/adController.js";
 import { protect } from "../middleware/authMiddleware.js";
 
