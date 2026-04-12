@@ -131,3 +131,16 @@ export const updateAd = async (req, res) => {
         res.status(500).json({ message: error.message });
     }
 };
+
+export const getAdsByUser = async (req, res) => {
+    try {
+        const ads = await Ad.find({
+            user: req.params.userId,
+            status: "approved" // only public ads
+        });
+
+        res.json(ads);
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
