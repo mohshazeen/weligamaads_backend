@@ -4,26 +4,42 @@ import jwt from "jsonwebtoken";
 import { sendOtpSMS } from "../utils/sendOtp.js";
 
 // 🔥 SEND OTP
-export const sendOTP = async (req, res) => {
-    const { phone } = req.body;
+export const sendOtp = async (req, res) => {
+    try {
+        const { phone } = req.body;
 
-    const otp = Math.floor(1000 + Math.random() * 9000);
+        // 🔥 CHECK IF USER ALREADY EXISTS
+        const existingUser = await User.findOne({ phone });
 
-    let user = await User.findOne({ phone });
+        if (existingUser && existingUser.password) {
+            return res.status(400).json({
+                message: "User already exists"
+            });
+        }
 
-    if (!user) {
-        user = new User({ phone });
+        // ✅ GENERATE OTP
+        const otp = Math.floor(1000 + Math.random() * 9000).toString();
+
+        const otpExpires = new Date(Date.now() + 5 * 60 * 1000);
+
+        let user = await User.findOne({ phone });
+
+        if (!user) {
+            user = new User({ phone });
+        }
+
+        user.otp = otp;
+        user.otpExpires = otpExpires;
+
+        await user.save();
+
+        console.log("OTP:", otp); // dev only
+
+        res.json({ message: "OTP sent successfully" });
+
+    } catch (error) {
+        res.status(500).json({ message: error.message });
     }
-
-    user.otp = otp;
-    user.otpExpires = Date.now() + 5 * 60 * 1000;
-
-    await user.save();
-
-    // ✅ SEND SMS
-    await sendOtpSMS(phone, otp);
-
-    res.json({ message: "OTP sent" });
 };
 
 // 🔥 VERIFY OTP
