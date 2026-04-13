@@ -11,10 +11,10 @@ export const sendOtp = async (req, res) => {
         // 🔥 CHECK IF USER ALREADY EXISTS
         const existingUser = await User.findOne({ phone });
 
-        if (existingUser && existingUser.password) {
+        if (existingUser && existingUser.password && existingUser.firstName) {
             return res.json({
                 success: false,
-                message: "User already exists"
+                message: "Number already registered. Please login."
             });
         }
 
