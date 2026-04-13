@@ -8,10 +8,17 @@ export const sendOtp = async (req, res) => {
     try {
         const { phone } = req.body;
 
-        // 🔥 CHECK IF USER ALREADY EXISTS
+        if (!phone) {
+            return res.json({
+                success: false,
+                message: "Phone number required"
+            });
+        }
+
+        // 🔥 STRICT CHECK — BLOCK IF USER EXISTS
         const existingUser = await User.findOne({ phone });
 
-        if (existingUser && existingUser.password && existingUser.firstName) {
+        if (existingUser && existingUser.password) {
             return res.json({
                 success: false,
                 message: "Number already registered. Please login."
@@ -23,7 +30,7 @@ export const sendOtp = async (req, res) => {
 
         const otpExpires = new Date(Date.now() + 5 * 60 * 1000);
 
-        let user = await User.findOne({ phone });
+        let user = existingUser;
 
         if (!user) {
             user = new User({ phone });
@@ -34,15 +41,27 @@ export const sendOtp = async (req, res) => {
 
         await user.save();
 
-        console.log("OTP:", otp); // dev only
+        // 🔥 IMPORTANT: SEND OTP
+        try {
+            await sendOtpSMS(phone, otp);
+        } catch (smsError) {
+            console.log("SMS FAILED:", smsError.message);
+        }
 
-        res.json({
+        // 🔥 FOR TESTING (REMOVE LATER)
+        console.log("OTP:", otp);
+
+        return res.json({
             success: true,
             message: "OTP sent successfully"
         });
 
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        console.error("SEND OTP ERROR:", error.message);
+        return res.status(500).json({
+            success: false,
+            message: "Server error"
+        });
     }
 };
 
