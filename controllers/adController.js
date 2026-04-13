@@ -41,7 +41,7 @@ export const createAd = async (req, res) => {
 // GET ALL ADS
 export const getAds = async (req, res) => {
     const ads = await Ad.find({ status: "approved" })
-        .populate("user", "firstName lastName")
+        .populate("user", "firstName lastName phone")
 
     res.json(ads);
 };
@@ -49,7 +49,7 @@ export const getAds = async (req, res) => {
 // GET SINGLE AD
 export const getAdById = async (req, res) => {
     const ad = await Ad.findById(req.params.id)
-        .populate("user", "firstName lastName");
+        .populate("user", "firstName lastName phone")
     res.json(ad);
 };
 
@@ -70,7 +70,7 @@ export const deleteAd = async (req, res) => {
 export const getMyAds = async (req, res) => {
     try {
         const ads = await Ad.find({ user: req.user._id })
-            .populate("user", "firstName lastName");
+            .populate("user", "firstName lastName phone")
         res.json(ads);
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -80,7 +80,7 @@ export const getMyAds = async (req, res) => {
 export const updateAd = async (req, res) => {
     try {
         const ad = await Ad.findById(req.params.id)
-            .populate("user", "firstName lastName")
+            .populate("user", "firstName lastName phone")
 
         if (!ad) {
             return res.status(404).json({ message: "Ad not found" });
