@@ -17,7 +17,7 @@ export const createAd = async (req, res) => {
             ...req.body,
             user: req.user._id,
 
-            contactNumber: req.user.contactNumber,
+            contactNumber: req.user.phone,
 
             images: imagePaths,
             image: imagePaths[0] || null,
