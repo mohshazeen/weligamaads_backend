@@ -19,17 +19,11 @@ export const createAd = async (req, res) => {
             description: req.body.description,
             location: req.body.location,
 
-            // 🔥 ADD THESE EXPLICITLY
+            category: req.body.category, // 🔥 ADD THIS
+
             brand: req.body.brand,
             condition: req.body.condition,
             warranty: req.body.warranty,
-
-            // optional fields (for other categories)
-            type: req.body.type,
-            model: req.body.model,
-            year: req.body.year,
-            mileage: req.body.mileage,
-            engine: req.body.engine,
 
             user: req.user.id,
             contactNumber: req.user.phone,
