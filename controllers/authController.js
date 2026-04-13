@@ -27,7 +27,6 @@ export const sendOTP = async (req, res) => {
 };
 
 // 🔥 VERIFY OTP
-import User from "../models/User.js";
 
 export const verifyOtp = async (req, res) => {
     try {

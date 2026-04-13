@@ -1,7 +1,7 @@
 import express from "express";
 import {
     sendOTP,
-    verifyOTP,
+    verifyOtp,
     registerUser,
     loginUser,
     resetPassword,
@@ -15,7 +15,7 @@ import { protect } from "../middleware/authMiddleware.js";
 const router = express.Router();
 
 router.post("/send-otp", sendOTP);
-router.post("/verify-otp", verifyOTP);
+router.post("/verify-otp", verifyOtp,);
 router.post("/register", registerUser);
 router.post("/login", loginUser);
 router.post("/reset-password", resetPassword);
