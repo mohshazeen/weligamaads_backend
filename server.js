@@ -12,14 +12,25 @@ dotenv.config();
 const app = express();
 
 // 🔥 CORS FIX (IMPORTANT)
-app.options("*", cors({
-    origin: [
-        "http://localhost:5173",
-        "https://weligamaads.vercel.app",
-        "https://weligamaads.lk"
-    ],
-    methods: ["GET", "POST", "PUT", "DELETE"],
-    allowedHeaders: ["Content-Type", "Authorization"],
+app.use(cors({
+    origin: function (origin, callback) {
+        const allowedOrigins = [
+            "http://localhost:5173",
+            "https://weligamaads.vercel.app",
+            "https://weligamaads.lk",
+            "https://www.weligamaads.lk" // 🔥 IMPORTANT
+        ];
+
+        // allow requests with no origin (like Postman)
+        if (!origin) return callback(null, true);
+
+        if (allowedOrigins.includes(origin)) {
+            callback(null, true);
+        } else {
+            console.log("❌ CORS BLOCKED:", origin);
+            callback(new Error("Not allowed by CORS"));
+        }
+    },
     credentials: true
 }));
 
