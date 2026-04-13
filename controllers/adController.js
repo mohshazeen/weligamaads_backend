@@ -12,20 +12,32 @@ export const createAd = async (req, res) => {
                 (file) => `uploads/${file.filename}`
             );
         }
-
+        console.log("BODY:", req.body);
         const ad = await Ad.create({
-            ...req.body,
-            user: req.user.id,
+            title: req.body.title,
+            price: req.body.price,
+            description: req.body.description,
+            location: req.body.location,
 
+            // 🔥 ADD THESE EXPLICITLY
+            brand: req.body.brand,
+            condition: req.body.condition,
+            warranty: req.body.warranty,
+
+            // optional fields (for other categories)
+            type: req.body.type,
+            model: req.body.model,
+            year: req.body.year,
+            mileage: req.body.mileage,
+            engine: req.body.engine,
+
+            user: req.user.id,
             contactNumber: req.user.phone,
 
             images: imagePaths,
             image: imagePaths[0] || null,
 
-            // 🔥 ADD THIS LINE
             status: "pending",
-
-            // ✅ future time (independent of timezone issues)
             publishAt: new Date(Date.now() + 2 * 60 * 1000)
         });
 
@@ -126,6 +138,7 @@ export const updateAd = async (req, res) => {
         ad.engine = req.body.engine;
         ad.description = req.body.description;
         ad.location = req.body.location;
+        ad.warranty = req.body.warranty;
 
         ad.images = images;
 

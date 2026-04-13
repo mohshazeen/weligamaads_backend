@@ -18,7 +18,7 @@ const adSchema = new mongoose.Schema(
         engine: String,
         condition: String,
         type: String,
-
+        warranty: String,
         location: String,
         contactNumber: String,
 
