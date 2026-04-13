@@ -6,7 +6,7 @@ import { sendOtpSMS } from "../utils/sendOtp.js";
 // 🔥 SEND OTP
 export const sendOtp = async (req, res) => {
     try {
-        const { phone } = req.body;
+        const { phone, type } = req.body;
 
         if (!phone) {
             return res.json({
@@ -25,10 +25,19 @@ export const sendOtp = async (req, res) => {
         // 🔥 CHECK EXISTING USER CORRECTLY
         const existingUser = await User.findOne({ phone: formattedPhone });
 
-        if (existingUser && existingUser.password) {
+        // 🔥 SIGNUP BLOCK
+        if (type === "signup" && existingUser && existingUser.password) {
             return res.json({
                 success: false,
                 message: "Number already registered. Please login."
+            });
+        }
+
+// 🔥 RESET PASSWORD BLOCK
+        if (type === "reset" && !existingUser) {
+            return res.json({
+                success: false,
+                message: "User not found"
             });
         }
 
