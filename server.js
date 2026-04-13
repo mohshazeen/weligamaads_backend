@@ -12,10 +12,10 @@ dotenv.config();
 const app = express();
 
 // 🔥 CORS FIX (IMPORTANT)
-app.use(cors({
+app.options("*", cors({
     origin: [
-        "http://localhost:5173", // local frontend
-        "https://weligamaads.vercel.app" ,// future frontend deploy
+        "http://localhost:5173",
+        "https://weligamaads.vercel.app",
         "https://weligamaads.lk"
     ],
     methods: ["GET", "POST", "PUT", "DELETE"],
