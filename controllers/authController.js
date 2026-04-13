@@ -27,20 +27,43 @@ export const sendOTP = async (req, res) => {
 };
 
 // 🔥 VERIFY OTP
-export const verifyOTP = async (req, res) => {
-    const { phone, otp } = req.body;
+import User from "../models/User.js";
 
-    const user = await User.findOne({ phone });
+export const verifyOtp = async (req, res) => {
+    try {
+        const { phone, otp } = req.body;
 
-    if (!user || user.otp != otp) {
-        return res.status(400).json({ message: "Invalid OTP" });
+        const user = await User.findOne({ phone });
+
+        if (!user) {
+            return res.status(400).json({ message: "User not found" });
+        }
+
+        // ❌ OTP WRONG
+        if (user.otp !== otp) {
+            return res.status(400).json({ message: "Invalid OTP" });
+        }
+
+        // ❌ OTP EXPIRED
+        if (user.otpExpires < new Date()) {
+            return res.status(400).json({ message: "OTP expired" });
+        }
+
+        // 🔥 CHECK IF ALREADY REGISTERED
+        if (user.password) {
+            return res.status(400).json({
+                message: "User already exists"
+            });
+        }
+
+        // ✅ OTP VALID
+        return res.status(200).json({
+            message: "OTP verified"
+        });
+
+    } catch (error) {
+        res.status(500).json({ message: error.message });
     }
-
-    if (user.otpExpires < Date.now()) {
-        return res.status(400).json({ message: "OTP expired" });
-    }
-
-    res.json({ message: "OTP verified" });
 };
 
 // 🔥 REGISTER
