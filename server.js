@@ -15,7 +15,8 @@ const app = express();
 app.use(cors({
     origin: [
         "http://localhost:5173", // local frontend
-        "https://weligamaads.vercel.app" // future frontend deploy
+        "https://weligamaads.vercel.app" ,// future frontend deploy
+        "https://weligamaads.lk"
     ],
     methods: ["GET", "POST", "PUT", "DELETE"],
     allowedHeaders: ["Content-Type", "Authorization"],
