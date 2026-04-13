@@ -12,7 +12,8 @@ export const sendOtp = async (req, res) => {
         const existingUser = await User.findOne({ phone });
 
         if (existingUser && existingUser.password) {
-            return res.status(400).json({
+            return res.json({
+                success: false,
                 message: "User already exists"
             });
         }
@@ -35,7 +36,10 @@ export const sendOtp = async (req, res) => {
 
         console.log("OTP:", otp); // dev only
 
-        res.json({ message: "OTP sent successfully" });
+        res.json({
+            success: true,
+            message: "OTP sent successfully"
+        });
 
     } catch (error) {
         res.status(500).json({ message: error.message });
