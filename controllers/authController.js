@@ -101,7 +101,8 @@ export const verifyOtp = async (req, res) => {
         }
 
         // 🔥 CHECK IF ALREADY REGISTERED
-        if (user.password) {
+        // 🔥 BLOCK ONLY FOR SIGNUP
+        if (type === "signup" && user.password) {
             return res.status(400).json({
                 message: "User already exists"
             });
