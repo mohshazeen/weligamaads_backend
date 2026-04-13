@@ -82,7 +82,7 @@ export const sendOtp = async (req, res) => {
 
 export const verifyOtp = async (req, res) => {
     try {
-        const { phone, otp } = req.body;
+        const { phone, otp, type } = req.body;
 
         const user = await User.findOne({ phone });
 
