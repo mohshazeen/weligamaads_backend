@@ -15,8 +15,15 @@ export const sendOtp = async (req, res) => {
             });
         }
 
-        // 🔥 STRICT CHECK — BLOCK IF USER EXISTS
-        const existingUser = await User.findOne({ phone });
+        // 🔥 NORMALIZE PHONE (ALWAYS STORE AS 07XXXXXXXX)
+        let formattedPhone = phone.trim();
+
+        if (formattedPhone.startsWith("94")) {
+            formattedPhone = "0" + formattedPhone.slice(2);
+        }
+
+        // 🔥 CHECK EXISTING USER CORRECTLY
+        const existingUser = await User.findOne({ phone: formattedPhone });
 
         if (existingUser && existingUser.password) {
             return res.json({
@@ -33,22 +40,18 @@ export const sendOtp = async (req, res) => {
         let user = existingUser;
 
         if (!user) {
-            user = new User({ phone });
+            user = new User({ phone: formattedPhone });
         }
 
+        user.phone = formattedPhone; // 🔥 ensure consistent storage
         user.otp = otp;
         user.otpExpires = otpExpires;
 
         await user.save();
 
-        // 🔥 IMPORTANT: SEND OTP
-        try {
-            await sendOtpSMS(phone, otp);
-        } catch (smsError) {
-            console.log("SMS FAILED:", smsError.message);
-        }
+        // 🔥 SEND OTP (DO NOT HIDE ERROR)
+        await sendOtpSMS(formattedPhone, otp);
 
-        // 🔥 FOR TESTING (REMOVE LATER)
         console.log("OTP:", otp);
 
         return res.json({
@@ -58,9 +61,10 @@ export const sendOtp = async (req, res) => {
 
     } catch (error) {
         console.error("SEND OTP ERROR:", error.message);
+
         return res.status(500).json({
             success: false,
-            message: "Server error"
+            message: error.message || "SMS failed"
         });
     }
 };
