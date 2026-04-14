@@ -53,6 +53,7 @@ export const createAd = async (req, res) => {
 
             // 🔥 PROPERTY (ADD THIS)
             propertyType: req.body.propertyType,
+            purpose: req.body.purpose,
             landSize: req.body.landSize,
             houseSize: req.body.houseSize,
             bedrooms: req.body.bedrooms,
@@ -186,6 +187,7 @@ export const updateAd = async (req, res) => {
         ad.bathrooms = req.body.bathrooms;
         ad.shopSize = req.body.shopSize;
         ad.parking = req.body.parking;
+        ad.purpose = req.body.purpose;
 
         ad.companyName = req.body.companyName;
         ad.jobType = req.body.jobType;
