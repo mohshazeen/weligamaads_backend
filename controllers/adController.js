@@ -139,16 +139,10 @@ export const updateAd = async (req, res) => {
         }
 
         // 🔥 START FROM DB IMAGES
-        let images = [...ad.images];
+        let images = Array.isArray(ad.images) ? [...ad.images] : [];
 
         // 🗑️ REMOVE selected images
-        if (req.body.removeImages) {
-            const removeList = Array.isArray(req.body.removeImages)
-                ? req.body.removeImages
-                : [req.body.removeImages];
 
-            images = images.filter(img => !removeList.includes(img));
-        }
 
         // ➕ ADD new images
         if (req.files && req.files.length > 0) {
@@ -195,6 +189,7 @@ export const updateAd = async (req, res) => {
         ad.whatsappNumber = req.body.whatsappNumber;
 
         ad.images = images;
+        ad.image = images[0] || null; // 🔥 IMPORTANT
 
         await ad.save();
 
