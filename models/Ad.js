@@ -21,6 +21,14 @@ const adSchema = new mongoose.Schema(
         warranty: String,
         location: String,
         contactNumber: String,
+        // 🔥 PETS
+        petType: String,
+        gender: String,
+        breed: String,
+        age: String,
+        healthCondition: String,
+        vaccinated: String,
+        trained: String,
 
         user: {
             type: mongoose.Schema.Types.ObjectId,

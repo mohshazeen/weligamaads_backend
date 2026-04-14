@@ -32,6 +32,15 @@ export const createAd = async (req, res) => {
             engine: req.body.engine,
             type: req.body.type,
 
+            // 🔥 PETS (ADD THIS)
+            petType: req.body.petType,
+            gender: req.body.gender,
+            breed: req.body.breed,
+            age: req.body.age,
+            healthCondition: req.body.healthCondition,
+            vaccinated: req.body.vaccinated,
+            trained: req.body.trained,
+
             user: req.user.id,
             contactNumber: req.user.phone,
 
@@ -140,6 +149,14 @@ export const updateAd = async (req, res) => {
         ad.description = req.body.description;
         ad.location = req.body.location;
         ad.warranty = req.body.warranty;
+        // 🔥 PETS
+        ad.petType = req.body.petType;
+        ad.gender = req.body.gender;
+        ad.breed = req.body.breed;
+        ad.age = req.body.age;
+        ad.healthCondition = req.body.healthCondition;
+        ad.vaccinated = req.body.vaccinated;
+        ad.trained = req.body.trained;
 
         ad.images = images;
 
