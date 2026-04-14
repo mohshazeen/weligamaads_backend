@@ -89,7 +89,7 @@ export const getAds = async (req, res) => {
         if (search) {
             filter.$or = [
                 { title: { $regex: search, $options: "i" } },
-                { type: { $regex: search, $options: "i" } }, // 🔥 vehicle type
+                { type: { $regex: search, $options: "i" } }, // 🔥 FIXED
                 { brand: { $regex: search, $options: "i" } },
                 { location: { $regex: search, $options: "i" } },
             ];
