@@ -36,6 +36,16 @@ const adSchema = new mongoose.Schema(
         salary: String,
         whatsappNumber: String,
 
+
+        // 🔥 PROPERTY
+        propertyType: String,
+        landSize: String,
+        houseSize: String,
+        bedrooms: String,
+        bathrooms: String,
+        shopSize: String,
+        parking: String,
+
         user: {
             type: mongoose.Schema.Types.ObjectId,
             ref: "User",

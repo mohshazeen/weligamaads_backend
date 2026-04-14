@@ -50,6 +50,16 @@ export const createAd = async (req, res) => {
             salary: req.body.salary,
             whatsappNumber: req.body.whatsappNumber,
 
+
+            // 🔥 PROPERTY (ADD THIS)
+            propertyType: req.body.propertyType,
+            landSize: req.body.landSize,
+            houseSize: req.body.houseSize,
+            bedrooms: req.body.bedrooms,
+            bathrooms: req.body.bathrooms,
+            shopSize: req.body.shopSize,
+            parking: req.body.parking,
+
             user: req.user.id,
             contactNumber: req.user.phone,
 
@@ -166,6 +176,16 @@ export const updateAd = async (req, res) => {
         ad.healthCondition = req.body.healthCondition;
         ad.vaccinated = req.body.vaccinated;
         ad.trained = req.body.trained;
+
+
+        // 🔥 PROPERTY
+        ad.propertyType = req.body.propertyType;
+        ad.landSize = req.body.landSize;
+        ad.houseSize = req.body.houseSize;
+        ad.bedrooms = req.body.bedrooms;
+        ad.bathrooms = req.body.bathrooms;
+        ad.shopSize = req.body.shopSize;
+        ad.parking = req.body.parking;
 
         ad.companyName = req.body.companyName;
         ad.jobType = req.body.jobType;
