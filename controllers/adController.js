@@ -142,6 +142,18 @@ export const updateAd = async (req, res) => {
         let images = Array.isArray(ad.images) ? [...ad.images] : [];
 
         // 🗑️ REMOVE selected images
+        // 🗑️ REMOVE selected images
+        if (req.body.removeImages) {
+            const removeList = Array.isArray(req.body.removeImages)
+                ? req.body.removeImages
+                : [req.body.removeImages];
+
+            images = images.filter(img =>
+                !removeList.some(removeImg =>
+                    removeImg.includes(img) || img.includes(removeImg)
+                )
+            );
+        }
 
 
         // ➕ ADD new images
