@@ -30,6 +30,12 @@ const adSchema = new mongoose.Schema(
         vaccinated: String,
         trained: String,
 
+        // 🔥 JOBS
+        companyName: String,
+        jobType: String,
+        salary: String,
+        whatsappNumber: String,
+
         user: {
             type: mongoose.Schema.Types.ObjectId,
             ref: "User",

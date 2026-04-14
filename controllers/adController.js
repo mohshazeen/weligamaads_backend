@@ -44,6 +44,12 @@ export const createAd = async (req, res) => {
             vaccinated: req.body.vaccinated,
             trained: req.body.trained,
 
+
+            companyName: req.body.companyName,
+            jobType: req.body.jobType,
+            salary: req.body.salary,
+            whatsappNumber: req.body.whatsappNumber,
+
             user: req.user.id,
             contactNumber: req.user.phone,
 
@@ -160,6 +166,11 @@ export const updateAd = async (req, res) => {
         ad.healthCondition = req.body.healthCondition;
         ad.vaccinated = req.body.vaccinated;
         ad.trained = req.body.trained;
+
+        ad.companyName = req.body.companyName;
+        ad.jobType = req.body.jobType;
+        ad.salary = req.body.salary;
+        ad.whatsappNumber = req.body.whatsappNumber;
 
         ad.images = images;
 
