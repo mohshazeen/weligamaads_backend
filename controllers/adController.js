@@ -12,6 +12,9 @@ export const createAd = async (req, res) => {
                 (file) => `uploads/${file.filename}`
             );
         }
+        if (Array.isArray(req.body.category)) {
+            req.body.category = req.body.category[0];
+        }
         console.log("BODY:", req.body);
         const ad = await Ad.create({
             title: req.body.title,
