@@ -25,6 +25,13 @@ export const createAd = async (req, res) => {
             condition: req.body.condition,
             warranty: req.body.warranty,
 
+            // 🔥 VEHICLE (ADD THESE)
+            model: req.body.model,
+            year: req.body.year,
+            mileage: req.body.mileage,
+            engine: req.body.engine,
+            type: req.body.type,
+
             user: req.user.id,
             contactNumber: req.user.phone,
 
