@@ -45,6 +45,7 @@ const adSchema = new mongoose.Schema(
         bathrooms: String,
         shopSize: String,
         parking: String,
+            purpose: String, // 🔥 ADD THIS
 
         user: {
             type: mongoose.Schema.Types.ObjectId,
