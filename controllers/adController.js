@@ -33,7 +33,7 @@ export const createAd = async (req, res) => {
             year: req.body.year,
             mileage: req.body.mileage,
             engine: req.body.engine,
-            type: req.body.type,
+            type: req.body.type?.toLowerCase().trim(),
 
             // 🔥 PETS (ADD THIS)
             petType: req.body.petType,
@@ -52,7 +52,7 @@ export const createAd = async (req, res) => {
 
 
             // 🔥 PROPERTY (ADD THIS)
-            propertyType: req.body.propertyType,
+            propertyType: req.body.propertyType?.toLowerCase().trim(),
             purpose: req.body.purpose,
             landSize: req.body.landSize,
             houseSize: req.body.houseSize,
@@ -87,19 +87,17 @@ export const getAds = async (req, res) => {
 
         let filter = { status: "approved" };
 
-        if (search) {
-            const searchText = search.toLowerCase().trim();
-
+        if (searchText) {
             filter.$or = [
                 { title: { $regex: searchText, $options: "i" } },
                 { brand: { $regex: searchText, $options: "i" } },
                 { location: { $regex: searchText, $options: "i" } },
 
-                // 🚗 VEHICLE TYPE
-                { type: { $regex: `^${searchText}$`, $options: "i" } },
+                // 🔥 VEHICLE TYPE
+                { type: { $regex: `^${searchText}`, $options: "i" } },
 
-                // 🏠 PROPERTY TYPE
-                { propertyType: { $regex: `^${searchText}$`, $options: "i" } },
+                // 🔥 PROPERTY TYPE
+                { propertyType: { $regex: `^${searchText}`, $options: "i" } },
             ];
         }
 
