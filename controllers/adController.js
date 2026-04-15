@@ -20,11 +20,20 @@ export const createAd = async (req, res) => {
 
         if (req.files && req.files.length > 0) {
 
-            const uploadPromises = req.files.map(file =>
-                cloudinary.uploader.upload(file.path, {
-                    folder: "weligama_ads",
-                })
-            );
+            const uploadPromises = req.files.map(async (file) => {
+                try {
+                    console.log("Uploading:", file.path);
+
+                    const result = await cloudinary.uploader.upload(file.path, {
+                        folder: "weligama_ads",
+                    });
+
+                    return result;
+                } catch (err) {
+                    console.error("Cloudinary error:", err);
+                    throw err;
+                }
+            });
 
             const results = await Promise.all(uploadPromises);
 
@@ -32,7 +41,13 @@ export const createAd = async (req, res) => {
 
             // 🧹 delete local temp files
             req.files.forEach(file => {
-                fs.unlinkSync(file.path);
+                try {
+                    if (fs.existsSync(file.path)) {
+                        fs.unlinkSync(file.path);
+                    }
+                } catch (err) {
+                    console.error("File delete error:", err);
+                }
             });
         }
 
@@ -208,7 +223,7 @@ export const updateAd = async (req, res) => {
 
 
         // ➕ ADD new images
-        if (req.files && req.files.length > 0) {
+        if (req.files?.length > 0) {
             const newImages = req.files.map(file => file.path);
             images = [...images, ...newImages];
         }
