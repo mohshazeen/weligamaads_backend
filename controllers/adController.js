@@ -33,7 +33,7 @@ export const createAd = async (req, res) => {
             year: req.body.year,
             mileage: req.body.mileage,
             engine: req.body.engine,
-            type: req.body.type?.toLowerCase().trim(),
+            type: req.body.type ? req.body.type.toLowerCase().trim() : undefined,
 
             // 🔥 PETS (ADD THIS)
             petType: req.body.petType,
@@ -52,7 +52,7 @@ export const createAd = async (req, res) => {
 
 
             // 🔥 PROPERTY (ADD THIS)
-            propertyType: req.body.propertyType?.toLowerCase().trim(),
+            propertyType: req.body.propertyType ? req.body.propertyType.toLowerCase().trim() : undefined,
             purpose: req.body.purpose,
             landSize: req.body.landSize,
             houseSize: req.body.houseSize,
