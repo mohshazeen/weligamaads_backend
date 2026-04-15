@@ -41,7 +41,7 @@ app.options("*", cors());
 app.use(express.json());
 
 // 🔥 STATIC FILES (IMAGES)
-app.use("/uploads", express.static(path.join(process.cwd(), "uploads")));
+
 
 // 🔥 ROUTES
 app.use("/api/auth", authRoutes);

@@ -6,6 +6,7 @@ export const createAd = async (req, res) => {
     try {
         // 🔥 MULTIPLE IMAGES SUPPORT
         let imagePaths = [];
+        console.log("FILES:", req.files);
 
         if (req.files && req.files.length > 0) {
             imagePaths = req.files.map((file) => file.path);

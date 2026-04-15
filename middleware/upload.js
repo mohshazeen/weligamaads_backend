@@ -1,15 +1,15 @@
-const multer = require("multer");
-const { CloudinaryStorage } = require("multer-storage-cloudinary");
-const cloudinary = require("../config/cloudinary");
+import multer from "multer";
+import { CloudinaryStorage } from "multer-storage-cloudinary";
+import cloudinary from "../config/cloudinary.js";
 
 const storage = new CloudinaryStorage({
     cloudinary: cloudinary,
     params: {
-        folder: "weligama_ads", // your app folder
-        allowed_formats: ["jpg", "png", "jpeg"],
+        folder: "weligama_ads",
+        allowed_formats: ["jpg", "jpeg", "png"],
     },
 });
 
 const upload = multer({ storage });
 
-module.exports = upload;
+export default upload;
