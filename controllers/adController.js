@@ -4,9 +4,17 @@ import Ad from "../models/Ad.js";
 // CREATE AD
 export const createAd = async (req, res) => {
     try {
-        // 🔥 MULTIPLE IMAGES SUPPORT
-        let imagePaths = [];
+        console.log("USER:", req.user);
         console.log("FILES:", req.files);
+        console.log("BODY:", req.body);
+
+        if (!req.user) {
+            return res.status(401).json({
+                message: "User not authenticated"
+            });
+        }
+
+        let imagePaths = [];
 
         if (req.files && req.files.length > 0) {
             imagePaths = req.files.map((file) => file.path);
@@ -15,27 +23,28 @@ export const createAd = async (req, res) => {
         if (Array.isArray(req.body.category)) {
             req.body.category = req.body.category[0];
         }
-        console.log("BODY:", req.body);
+
+        const safeLower = (val) =>
+            typeof val === "string" ? val.toLowerCase().trim() : undefined;
+
         const ad = await Ad.create({
             title: req.body.title,
             price: req.body.price,
             description: req.body.description,
             location: req.body.location,
 
-            category: req.body.category, // 🔥 ADD THIS
+            category: req.body.category,
 
             brand: req.body.brand,
             condition: req.body.condition,
             warranty: req.body.warranty,
 
-            // 🔥 VEHICLE (ADD THESE)
             model: req.body.model,
             year: req.body.year,
             mileage: req.body.mileage,
             engine: req.body.engine,
-            type: req.body.type ? req.body.type.toLowerCase().trim() : undefined,
+            type: safeLower(req.body.type),
 
-            // 🔥 PETS (ADD THIS)
             petType: req.body.petType,
             gender: req.body.gender,
             breed: req.body.breed,
@@ -44,15 +53,12 @@ export const createAd = async (req, res) => {
             vaccinated: req.body.vaccinated,
             trained: req.body.trained,
 
-
             companyName: req.body.companyName,
             jobType: req.body.jobType,
             salary: req.body.salary,
             whatsappNumber: req.body.whatsappNumber,
 
-
-            // 🔥 PROPERTY (ADD THIS)
-            propertyType: req.body.propertyType ? req.body.propertyType.toLowerCase().trim() : undefined,
+            propertyType: safeLower(req.body.propertyType),
             purpose: req.body.purpose,
             landSize: req.body.landSize,
             houseSize: req.body.houseSize,
@@ -75,7 +81,9 @@ export const createAd = async (req, res) => {
             message: "Your ad is under review. It will take 1–3 hours to approve.",
             ad
         });
+
     } catch (error) {
+        console.error("CREATE AD ERROR:", error); // 🔥 ADD THIS
         res.status(500).json({ message: error.message });
     }
 };
