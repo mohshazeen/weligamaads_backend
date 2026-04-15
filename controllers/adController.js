@@ -83,7 +83,8 @@ export const createAd = async (req, res) => {
 // GET ALL ADS
 export const getAds = async (req, res) => {
     try {
-        const { search } = req.query;
+        const search = req.query.search || "";
+        const searchText = search.toLowerCase().trim();
 
         let filter = { status: "approved" };
 
@@ -101,14 +102,14 @@ export const getAds = async (req, res) => {
             ];
         }
 
-
         const ads = await Ad.find(filter)
             .populate("user", "firstName lastName phone");
 
         res.json(ads);
 
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        console.error("GET ADS ERROR:", error);
+        res.status(500).json({ message: "Server error" });
     }
 };
 
