@@ -88,14 +88,21 @@ export const getAds = async (req, res) => {
         let filter = { status: "approved" };
 
         if (search) {
+            const searchText = search.toLowerCase().trim();
+
             filter.$or = [
-                { title: { $regex: search, $options: "i" } },
-                { type: { $regex: search, $options: "i" } },         // 🚗 vehicle type
-                { propertyType: { $regex: search, $options: "i" } }, // 🏠 property type
-                { brand: { $regex: search, $options: "i" } },
-                { location: { $regex: search, $options: "i" } },
+                { title: { $regex: searchText, $options: "i" } },
+                { brand: { $regex: searchText, $options: "i" } },
+                { location: { $regex: searchText, $options: "i" } },
+
+                // 🚗 VEHICLE TYPE
+                { type: { $regex: `^${searchText}$`, $options: "i" } },
+
+                // 🏠 PROPERTY TYPE
+                { propertyType: { $regex: `^${searchText}$`, $options: "i" } },
             ];
         }
+
 
         const ads = await Ad.find(filter)
             .populate("user", "firstName lastName phone");
