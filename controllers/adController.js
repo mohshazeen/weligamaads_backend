@@ -82,10 +82,29 @@ export const createAd = async (req, res) => {
 
 // GET ALL ADS
 export const getAds = async (req, res) => {
-    const ads = await Ad.find({ status: "approved" })
-        .populate("user", "firstName lastName phone")
+    try {
+        const { search } = req.query;
 
-    res.json(ads);
+        let filter = { status: "approved" };
+
+        if (search) {
+            filter.$or = [
+                { title: { $regex: search, $options: "i" } },
+                { type: { $regex: search, $options: "i" } },         // 🚗 vehicle type
+                { propertyType: { $regex: search, $options: "i" } }, // 🏠 property type
+                { brand: { $regex: search, $options: "i" } },
+                { location: { $regex: search, $options: "i" } },
+            ];
+        }
+
+        const ads = await Ad.find(filter)
+            .populate("user", "firstName lastName phone");
+
+        res.json(ads);
+
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
 };
 
 // GET SINGLE AD
