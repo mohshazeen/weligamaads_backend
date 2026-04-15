@@ -1,4 +1,6 @@
 import Ad from "../models/Ad.js";
+import cloudinary from "../config/cloudinary.js";
+import fs from "fs";
 
 // CREATE AD
 // CREATE AD
@@ -17,7 +19,21 @@ export const createAd = async (req, res) => {
         let imagePaths = [];
 
         if (req.files && req.files.length > 0) {
-            imagePaths = req.files.map((file) => file.path);
+
+            const uploadPromises = req.files.map(file =>
+                cloudinary.uploader.upload(file.path, {
+                    folder: "weligama_ads",
+                })
+            );
+
+            const results = await Promise.all(uploadPromises);
+
+            imagePaths = results.map(r => r.secure_url);
+
+            // 🧹 delete local temp files
+            req.files.forEach(file => {
+                fs.unlinkSync(file.path);
+            });
         }
 
         if (Array.isArray(req.body.category)) {
