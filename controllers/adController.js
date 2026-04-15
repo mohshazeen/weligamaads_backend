@@ -86,7 +86,9 @@ export const createAd = async (req, res) => {
 
             companyName: req.body.companyName,
             jobType: req.body.jobType,
-            salary: req.body.salary,
+            salary: req.body.salary && req.body.salary !== ""
+                ? Number(req.body.salary)
+                : null,
             whatsappNumber: req.body.whatsappNumber,
 
             propertyType: safeLower(req.body.propertyType),
@@ -263,7 +265,9 @@ export const updateAd = async (req, res) => {
 
         ad.companyName = req.body.companyName;
         ad.jobType = req.body.jobType;
-        ad.salary = req.body.salary;
+        ad.salary = req.body.salary && req.body.salary !== ""
+            ? Number(req.body.salary)
+            : null;
         ad.whatsappNumber = req.body.whatsappNumber;
 
         ad.images = images;
