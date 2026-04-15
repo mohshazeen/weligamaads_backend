@@ -8,10 +8,9 @@ export const createAd = async (req, res) => {
         let imagePaths = [];
 
         if (req.files && req.files.length > 0) {
-            imagePaths = req.files.map(
-                (file) => `uploads/${file.filename}`
-            );
+            imagePaths = req.files.map((file) => file.path);
         }
+
         if (Array.isArray(req.body.category)) {
             req.body.category = req.body.category[0];
         }
@@ -183,7 +182,7 @@ export const updateAd = async (req, res) => {
 
         // ➕ ADD new images
         if (req.files && req.files.length > 0) {
-            const newImages = req.files.map(file => `uploads/${file.filename}`);
+            const newImages = req.files.map(file => file.path);
             images = [...images, ...newImages];
         }
 
