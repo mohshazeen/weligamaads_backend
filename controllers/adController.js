@@ -70,6 +70,8 @@ export const createAd = async (req, res) => {
             user: req.user.id,
             contactNumber: req.user.phone,
 
+            negotiable: req.body.negotiable === "true" || req.body.negotiable === true,
+
             images: imagePaths,
             image: imagePaths[0] || null,
 

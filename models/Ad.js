@@ -51,6 +51,11 @@ const adSchema = new mongoose.Schema(
             type: mongoose.Schema.Types.ObjectId,
             ref: "User",
         },
+            negotiable: {
+                    type: Boolean,
+                    default: false,
+            },
+
         status: {
             type: String,
             enum: ['pending', 'approved'],
