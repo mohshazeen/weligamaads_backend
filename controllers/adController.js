@@ -4,6 +4,7 @@ import fs from "fs";
 
 // CREATE AD
 // CREATE AD
+
 export const createAd = async (req, res) => {
     try {
         console.log("USER:", req.user);
@@ -15,6 +16,10 @@ export const createAd = async (req, res) => {
                 message: "User not authenticated"
             });
         }
+        const minDelay = 10 * 60 * 1000;     // 10 mins
+        const maxDelay = 120 * 60 * 1000;    // 2 hours
+
+        const randomDelay = Math.floor(Math.random() * (maxDelay - minDelay)) + minDelay;
 
         let imagePaths = [];
 
@@ -36,6 +41,8 @@ export const createAd = async (req, res) => {
             });
 
             const results = await Promise.all(uploadPromises);
+
+
 
             imagePaths = results.map(r => r.secure_url);
 
@@ -109,7 +116,9 @@ export const createAd = async (req, res) => {
             image: imagePaths[0] || null,
 
             status: "pending",
-            publishAt: new Date(Date.now() + 2 * 60 * 1000)
+            // between 5 mins and 120 mins
+
+            publishAt: new Date(Date.now() + randomDelay)
         });
 
         res.status(201).json({
