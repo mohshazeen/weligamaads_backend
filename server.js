@@ -6,7 +6,7 @@ import path from "path";
 import startAutoPublishAds from "./utils/autoPublishAds.js";
 import authRoutes from "./routes/authRoutes.js";
 import adRoutes from "./routes/adRoutes.js";
-import Ad from "./models/Ad";
+import Ad from "./models/Ad.js";
 
 dotenv.config();
 
