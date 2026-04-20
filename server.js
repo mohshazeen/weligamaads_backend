@@ -6,7 +6,6 @@ import path from "path";
 import startAutoPublishAds from "./utils/autoPublishAds.js";
 import authRoutes from "./routes/authRoutes.js";
 import adRoutes from "./routes/adRoutes.js";
-import Ad from "./models/Ad.js";
 
 dotenv.config();
 
@@ -57,72 +56,6 @@ mongoose.connect(process.env.MONGO_URI)
 app.get("/", (req, res) => {
     res.send("🚀 API is running...");
 });
-
-app.get("/ad/:id", async (req, res) => {
-    try {
-        const ad = await Ad.findById(req.params.id);
-
-        if (!ad) {
-            return res.status(404).send("Ad not found");
-        }
-
-        const image =
-            ad.images?.length > 0
-                ? ad.images[0]
-                : "https://www.weligamaads.lk/default.jpg";
-
-        res.send(`
-<!DOCTYPE html>
-<html>
-<head>
-
-<title>${ad.title}</title>
-
-<meta property="og:title"
-content="${ad.title}" />
-
-<meta property="og:description"
-content="${ad.description || "Check this listing on Weligama Ads"}" />
-
-<meta property="og:image"
-content="${image}" />
-
-<meta property="og:image:secure_url"
-content="${image}" />
-
-<meta property="og:image:type"
-content="image/jpeg" />
-
-<meta property="og:image:width"
-content="1200" />
-
-<meta property="og:image:height"
-content="630" />
-
-<meta property="og:url"
-content="https://www.weligamaads.lk/ad/${ad._id}" />
-
-<meta property="og:type"
-content="article" />
-
-<meta name="twitter:card"
-content="summary_large_image" />
-
-<meta http-equiv="refresh"
-content="0; url=https://www.weligamaads.lk/ad/${ad._id}" />
-
-</head>
-<body></body>
-</html>
-`);
-    } catch (err) {
-        console.error(err);
-        res.status(500).send("Server error");
-    }
-});
-
-
-
 startAutoPublishAds();
 // 🔥 SERVER
 const PORT = process.env.PORT || 5000;
