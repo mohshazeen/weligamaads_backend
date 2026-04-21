@@ -18,7 +18,7 @@ app.use(cors({
             "http://localhost:5173",
             "https://weligamaads.vercel.app",
             "https://weligamaads.lk",
-            "https://www.weligamaads.lk" // 🔥 IMPORTANT
+            "https://www.weligamaads.lk"
         ];
 
         // allow requests with no origin (like Postman)
