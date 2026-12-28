@@ -18,6 +18,8 @@ import upload from "../middleware/upload.js";
 import { createRateLimiter } from "../middleware/rateLimiter.js";
 
 const reportLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 20, keyPrefix: "ad_report" });
+const viewLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 90, keyPrefix: "ad_view" });
+const adWriteLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 25, keyPrefix: "ad_write" });
 
 const router = express.Router();
 
@@ -26,11 +28,11 @@ router.get("/my-ads", protect, getMyAds);
 router.get("/user/:userId", getAdsByUser);
 router.get("/:id/related", getRelatedAds);
 router.get("/:id/views", getAdViews);
-router.post("/:id/view", incrementAdView);
+router.post("/:id/view", viewLimiter, incrementAdView);
 router.get("/:id", optionalProtect, getAdById);
 
-router.post("/", protect, upload.array("images", 5), createAd);
-router.put("/:id", protect, upload.array("images", 5), updateAd);
+router.post("/", protect, adWriteLimiter, upload.array("images", 5), createAd);
+router.put("/:id", protect, adWriteLimiter, upload.array("images", 5), updateAd);
 router.patch("/:id/submit", protect, submitAdForReview);
 router.post("/:id/report", reportLimiter, optionalProtect, reportAd);
 router.delete("/:id", protect, deleteAd);

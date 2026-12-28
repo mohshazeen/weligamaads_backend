@@ -36,10 +36,18 @@ const sanitizeUser = (userDoc) => {
     return obj;
 };
 
-const signUserToken = (userId) =>
-    jwt.sign({ id: userId, type: "USER" }, process.env.JWT_SECRET, {
+const signUserToken = (userOrId) => {
+    if (!process.env.JWT_SECRET) {
+        throw new Error("Server authentication configuration error");
+    }
+    const id = typeof userOrId === "object" && userOrId !== null ? userOrId._id : userOrId;
+    const tokenVersion =
+        typeof userOrId === "object" && userOrId !== null ? Number(userOrId.tokenVersion || 0) : 0;
+    return jwt.sign({ id, type: "USER", tokenVersion }, process.env.JWT_SECRET, {
+        algorithm: "HS256",
         expiresIn: process.env.USER_JWT_EXPIRES_IN || "7d",
     });
+};
 
 // SEND OTP
 export const sendOtp = async (req, res) => {
@@ -289,7 +297,7 @@ export const registerUser = async (req, res) => {
             description: `New user registered: ${firstName} ${lastName} (${user.phone})`,
         }).catch(() => {});
 
-        const token = signUserToken(user._id);
+        const token = signUserToken(user);
 
         res.status(201).json({ token, user: sanitizeUser(user) });
     } catch (error) {
@@ -345,11 +353,11 @@ export const loginUser = async (req, res) => {
             description: `User logged in: ${user.firstName || ""} ${user.lastName || ""} (${user.phone})`.trim(),
         }).catch(() => {});
 
-        const token = signUserToken(user._id);
+        const token = signUserToken(user);
 
         res.json({ token, user: sanitizeUser(user) });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        res.status(500).json({ success: false, message: "Login failed" });
     }
 };
 
@@ -383,6 +391,10 @@ export const resetPassword = async (req, res) => {
             return res.status(404).json({ success: false, message: "User not found" });
         }
 
+        if (user.status === "SUSPENDED") {
+            return res.status(403).json({ success: false, message: "Suspended accounts cannot reset password" });
+        }
+
         const verifiedOtp = await OTP.findOne({
             mobile: canonicalMobile,
             purpose: "PASSWORD_RESET",
@@ -398,6 +410,7 @@ export const resetPassword = async (req, res) => {
         }
 
         user.password = await bcrypt.hash(password, 12);
+        user.tokenVersion = Number(user.tokenVersion || 0) + 1;
         user.otp = undefined;
         user.otpExpires = undefined;
         await user.save();

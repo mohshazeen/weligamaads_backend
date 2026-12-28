@@ -13,6 +13,14 @@ const parseOptionalDate = (d, endOfDay = false) => {
     return Number.isNaN(dt.getTime()) ? undefined : dt;
 };
 
+const sanitizeBannerLink = (raw) => {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return "";
+    if (/^\/(?!\/)/.test(trimmed)) return trimmed;
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    return null;
+};
+
 const formatBanner = (banner) => {
     const desktop = banner.desktopImage || banner.image || "";
     return {
@@ -93,12 +101,26 @@ export const createBanner = async (req, res) => {
             });
         }
 
+        const safeLink = sanitizeBannerLink(buttonLink);
+        if (safeLink === null) {
+            return res.status(400).json({
+                success: false,
+                message: "Banner link must start with /, http://, or https://.",
+            });
+        }
+
         const parsedStart = parseOptionalDate(startDate, false);
         const parsedEnd = parseOptionalDate(endDate, true);
         if (parsedStart === undefined || parsedEnd === undefined) {
             return res.status(400).json({
                 success: false,
                 message: "Invalid banner start or expiry date.",
+            });
+        }
+        if (parsedStart && parsedEnd && parsedEnd < parsedStart) {
+            return res.status(400).json({
+                success: false,
+                message: "Banner expiry date must be on or after the start date.",
             });
         }
 
@@ -111,7 +133,7 @@ export const createBanner = async (req, res) => {
             desktopImage,
             mobileImage,
             buttonText: buttonText?.trim() || "",
-            buttonLink: buttonLink?.trim() || "",
+            buttonLink: safeLink,
             status: status === "INACTIVE" ? "INACTIVE" : "ACTIVE",
             sortOrder: Number.isFinite(Number(sortOrder)) ? Number(sortOrder) : 0,
             startDate: parsedStart,
@@ -164,7 +186,16 @@ export const updateBanner = async (req, res) => {
         if (subtitle !== undefined) banner.subtitle = subtitle.trim();
         if (description !== undefined) banner.description = description.trim();
         if (buttonText !== undefined) banner.buttonText = buttonText.trim();
-        if (buttonLink !== undefined) banner.buttonLink = buttonLink.trim();
+        if (buttonLink !== undefined) {
+            const safeLink = sanitizeBannerLink(buttonLink);
+            if (safeLink === null) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Banner link must start with /, http://, or https://.",
+                });
+            }
+            banner.buttonLink = safeLink;
+        }
         if (status !== undefined) banner.status = status === "INACTIVE" ? "INACTIVE" : "ACTIVE";
         if (sortOrder !== undefined) banner.sortOrder = Number.isFinite(Number(sortOrder)) ? Number(sortOrder) : 0;
         if (startDate !== undefined) {
@@ -180,6 +211,12 @@ export const updateBanner = async (req, res) => {
                 return res.status(400).json({ success: false, message: "Invalid expiry date." });
             }
             banner.endDate = parsedEnd;
+        }
+        if (banner.startDate && banner.endDate && banner.endDate < banner.startDate) {
+            return res.status(400).json({
+                success: false,
+                message: "Banner expiry date must be on or after the start date.",
+            });
         }
 
         const desktopFile = req.files?.desktopImage?.[0];

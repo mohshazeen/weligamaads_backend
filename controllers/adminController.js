@@ -157,15 +157,21 @@ export const login = async (req, res) => {
                 role: { $in: ["SUPER_ADMIN", "ADMIN", "MODERATOR", "AD_MANAGER"] },
             });
 
-            if (legacyUser && legacyUser.password) {
+            // Never permit legacy User collection rows to bypass SMS OTP 2FA when 2FA is active
+            if (legacyUser && legacyUser.password && process.env.ADMIN_2FA_ENABLED === "false") {
                 if (legacyUser.status === "SUSPENDED") {
                     return res.status(403).json({ success: false, message: "Account is suspended" });
                 }
                 const matchLegacy = await bcrypt.compare(password, legacyUser.password);
                 if (matchLegacy) {
-                    const token = jwt.sign({ id: legacyUser._id }, process.env.JWT_SECRET, {
-                        expiresIn: process.env.ADMIN_JWT_EXPIRES_IN || "1d",
-                    });
+                    const token = jwt.sign(
+                        { id: legacyUser._id, tokenVersion: Number(legacyUser.tokenVersion || 0) },
+                        process.env.JWT_SECRET,
+                        {
+                            algorithm: "HS256",
+                            expiresIn: process.env.ADMIN_JWT_EXPIRES_IN || "1d",
+                        }
+                    );
                     const legacyAdminData = formatAdminResponse({
                         _id: legacyUser._id,
                         name: [legacyUser.firstName, legacyUser.lastName].filter(Boolean).join(" ") || "Admin",
@@ -852,6 +858,7 @@ export const suspendUser = async (req, res) => {
         user.status = "SUSPENDED";
         user.suspendedReason = req.body?.reason?.trim() || "Suspended by administrator";
         user.suspendedAt = new Date();
+        user.tokenVersion = Number(user.tokenVersion || 0) + 1;
         await user.save();
 
         await ActivityLog.create({
@@ -1566,8 +1573,8 @@ export const addModerationNote = async (req, res) => {
 export const bulkModerateAds = async (req, res) => {
     try {
         const { ids, action, reason } = req.body;
-        if (!Array.isArray(ids) || ids.length === 0 || !action) {
-            return res.status(400).json({ success: false, message: "Ad IDs and action are required" });
+        if (!Array.isArray(ids) || ids.length === 0 || ids.length > 100 || !action) {
+            return res.status(400).json({ success: false, message: "Up to 100 valid ad IDs and an action are required" });
         }
 
         const actionPermissionMap = {
@@ -1588,6 +1595,11 @@ export const bulkModerateAds = async (req, res) => {
                 success: false,
                 message: `Access denied. Missing permission: ${requiredPerm}`,
             });
+        }
+
+        const invalidIds = ids.filter((id) => !mongoose.isValidObjectId(id));
+        if (invalidIds.length > 0) {
+            return res.status(400).json({ success: false, message: "One or more advertisement IDs are invalid" });
         }
 
         if (action === "reject" && !String(reason || "").trim()) {

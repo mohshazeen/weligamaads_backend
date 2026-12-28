@@ -425,4 +425,80 @@ describe("OWASP Security & Integrity Verification", () => {
             await srv.close();
         }
     });
+
+    it("enforces OPTIONS preflight CORS, JWT cross-role isolation, user tokenVersion revocation, and Banner XSS URL sanitization", async () => {
+        const srv = await startTestServer();
+        const prevEnv = process.env.NODE_ENV;
+        try {
+            process.env.NODE_ENV = "production";
+
+            // 1. Disallowed origin on OPTIONS preflight must NOT receive wildcard ACAO
+            const optRes = await fetch(`${srv.base}/api/ads`, {
+                method: "OPTIONS",
+                headers: {
+                    Origin: "https://evil-attacker.example",
+                    "Access-Control-Request-Method": "POST",
+                },
+            });
+            assert.equal(optRes.headers.get("access-control-allow-origin"), null);
+
+            // 2. Admin JWT must NOT authenticate as a User on protected user routes
+            const adminJwt = jwt.sign(
+                { id: "65f111111111111111111111", type: "ADMIN", role: "SUPER_ADMIN", tokenVersion: 0 },
+                process.env.JWT_SECRET,
+                { algorithm: "HS256" }
+            );
+            const crossRoleRes = await fetch(`${srv.base}/api/auth/profile`, {
+                headers: { Authorization: `Bearer ${adminJwt}` },
+            });
+            assert.equal(crossRoleRes.status, 401);
+
+            // 3. Stale User JWT invalidated immediately when tokenVersion increments
+            mock.method(User, "findById", () => ({
+                select: async () => ({
+                    _id: "65f111111111111111111111",
+                    status: "ACTIVE",
+                    tokenVersion: 2,
+                }),
+            }));
+            const staleUserJwt = jwt.sign(
+                { id: "65f111111111111111111111", type: "USER", tokenVersion: 0 },
+                process.env.JWT_SECRET,
+                { algorithm: "HS256" }
+            );
+            const revokedRes = await fetch(`${srv.base}/api/auth/profile`, {
+                headers: { Authorization: `Bearer ${staleUserJwt}` },
+            });
+            assert.equal(revokedRes.status, 401);
+
+            // 4. Banner buttonLink rejects javascript: XSS payloads with 400
+            const superAdminToken = jwt.sign(
+                { id: "sa_test_2", type: "ADMIN", role: "SUPER_ADMIN", tokenVersion: 0 },
+                process.env.JWT_SECRET,
+                { algorithm: "HS256" }
+            );
+            mock.method(Admin, "findById", () => ({
+                select: async () => ({
+                    _id: "sa_test_2",
+                    name: "Test Super Admin",
+                    role: "SUPER_ADMIN",
+                    status: "ACTIVE",
+                    tokenVersion: 0,
+                }),
+            }));
+            const xssForm = new FormData();
+            xssForm.append("title", "XSS Banner");
+            xssForm.append("desktopImageUrl", "https://res.cloudinary.com/demo/image/upload/sample.jpg");
+            xssForm.append("buttonLink", "javascript:alert(document.cookie)");
+            const xssBannerRes = await fetch(`${srv.base}/api/admin/banners`, {
+                method: "POST",
+                headers: { Authorization: `Bearer ${superAdminToken}` },
+                body: xssForm,
+            });
+            assert.equal(xssBannerRes.status, 400);
+        } finally {
+            process.env.NODE_ENV = prevEnv;
+            await srv.close();
+        }
+    });
 });
