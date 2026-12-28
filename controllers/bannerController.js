@@ -45,6 +45,7 @@ export const getPublicBanners = async (req, res) => {
             .sort({ sortOrder: 1, createdAt: -1 })
             .lean();
 
+        res.setHeader("Cache-Control", "public, max-age=120, s-maxage=300, stale-while-revalidate=600");
         res.json({
             success: true,
             banners: banners.map(formatBanner),
