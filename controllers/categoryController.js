@@ -1,0 +1,389 @@
+import Category from "../models/Category.js";
+import CategoryAttribute from "../models/CategoryAttribute.js";
+import Ad from "../models/Ad.js";
+import ActivityLog from "../models/ActivityLog.js";
+import { PUBLIC_AD_STATUSES } from "./adController.js";
+
+const toSlug = (val) =>
+    String(val || "")
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+
+export const getPublicCategories = async (req, res) => {
+    try {
+        const categories = await Category.find({ status: "ACTIVE" })
+            .sort({ sortOrder: 1, name: 1 })
+            .lean();
+
+        const adCounts = await Ad.aggregate([
+            { $match: { status: { $in: PUBLIC_AD_STATUSES } } },
+            { $group: { _id: { $toLower: "$category" }, count: { $sum: 1 } } },
+        ]);
+
+        const countMap = {};
+        adCounts.forEach((c) => {
+            if (c._id) countMap[c._id] = c.count;
+        });
+
+        const enriched = categories.map((cat) => ({
+            ...cat,
+            adCount: countMap[cat.slug] || 0,
+        }));
+
+        res.json({
+            success: true,
+            categories: enriched,
+            data: enriched,
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to get categories" });
+    }
+};
+
+export const getAdminCategories = async (req, res) => {
+    try {
+        const [categories, totalCounts, publicCounts] = await Promise.all([
+            Category.find().sort({ sortOrder: 1, name: 1 }).lean(),
+            Ad.aggregate([
+                { $group: { _id: { $toLower: "$category" }, count: { $sum: 1 } } },
+            ]),
+            Ad.aggregate([
+                { $match: { status: { $in: PUBLIC_AD_STATUSES } } },
+                { $group: { _id: { $toLower: "$category" }, count: { $sum: 1 } } },
+            ]),
+        ]);
+
+        const totalMap = {};
+        totalCounts.forEach((c) => {
+            if (c._id) totalMap[c._id] = c.count;
+        });
+        const publicMap = {};
+        publicCounts.forEach((c) => {
+            if (c._id) publicMap[c._id] = c.count;
+        });
+
+        const enriched = categories.map((cat) => ({
+            ...cat,
+            adCount: totalMap[cat.slug] || 0,
+            publicAdCount: publicMap[cat.slug] || 0,
+        }));
+
+        res.json({
+            success: true,
+            categories: enriched,
+            data: enriched,
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to get categories" });
+    }
+};
+
+export const createCategory = async (req, res) => {
+    try {
+        const { name, slug, description, icon, image, subCategories, sortOrder, status } = req.body;
+        if (!name || !String(name).trim()) {
+            return res.status(400).json({ success: false, message: "Category name is required" });
+        }
+
+        const formattedName = String(name).trim();
+        const formattedSlug = toSlug(slug || formattedName);
+
+        const exists = await Category.findOne({
+            $or: [{ name: formattedName }, { slug: formattedSlug }],
+        });
+        if (exists) {
+            return res.status(409).json({ success: false, message: "Category name or slug already exists" });
+        }
+
+        let parsedSubs = [];
+        if (typeof subCategories === "string" && subCategories.trim()) {
+            try {
+                parsedSubs = JSON.parse(subCategories);
+            } catch {
+                return res.status(400).json({ success: false, message: "Invalid subCategories JSON" });
+            }
+        } else if (Array.isArray(subCategories)) {
+            parsedSubs = subCategories;
+        }
+
+        const category = await Category.create({
+            name: formattedName,
+            slug: formattedSlug,
+            description: description ? String(description).trim() : "",
+            icon: icon ? String(icon).trim() : "box",
+            image: req.file?.path || image || "",
+            status: status === "INACTIVE" ? "INACTIVE" : "ACTIVE",
+            sortOrder: Number(sortOrder) || 0,
+            subCategories: parsedSubs.map((sub, idx) =>
+                typeof sub === "string"
+                    ? { name: sub.trim(), slug: toSlug(sub), status: "ACTIVE", sortOrder: idx + 1 }
+                    : {
+                          name: sub.name?.trim(),
+                          slug: toSlug(sub.slug || sub.name),
+                          status: sub.status || "ACTIVE",
+                          sortOrder: Number(sub.sortOrder) || idx + 1,
+                      }
+            ),
+        });
+
+        await ActivityLog.create({
+            action: "CATEGORY_CREATED",
+            actorType: "ADMIN",
+            admin: req.admin?._id || null,
+            description: `Category created: ${category.name}`,
+            metadata: { categoryId: category._id },
+        }).catch(() => {});
+
+        res.status(201).json({ success: true, message: "Category created successfully", category });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message || "Failed to create category" });
+    }
+};
+
+export const updateCategory = async (req, res) => {
+    try {
+        const category = await Category.findById(req.params.id);
+        if (!category) {
+            return res.status(404).json({ success: false, message: "Category not found" });
+        }
+
+        const { name, slug, description, icon, image, subCategories, status, sortOrder } = req.body;
+
+        if (name !== undefined) category.name = String(name).trim();
+        if (slug !== undefined && String(slug).trim()) category.slug = toSlug(slug);
+        if (description !== undefined) category.description = String(description).trim();
+        if (icon !== undefined) category.icon = String(icon).trim();
+        if (req.file?.path) {
+            category.image = req.file.path;
+        } else if (image !== undefined) {
+            category.image = image;
+        }
+        if (status !== undefined) {
+            category.status = status === "INACTIVE" ? "INACTIVE" : "ACTIVE";
+        }
+        if (sortOrder !== undefined) category.sortOrder = Number(sortOrder) || 0;
+
+        if (subCategories !== undefined) {
+            let parsedSubs = subCategories;
+            if (typeof subCategories === "string") {
+                try {
+                    parsedSubs = subCategories.trim() ? JSON.parse(subCategories) : [];
+                } catch {
+                    return res.status(400).json({ success: false, message: "Invalid subCategories JSON" });
+                }
+            }
+            if (Array.isArray(parsedSubs)) {
+                category.subCategories = parsedSubs.map((sub, idx) =>
+                    typeof sub === "string"
+                        ? { name: sub.trim(), slug: toSlug(sub), status: "ACTIVE", sortOrder: idx + 1 }
+                        : {
+                              ...(sub._id ? { _id: sub._id } : {}),
+                              name: sub.name?.trim(),
+                              slug: toSlug(sub.slug || sub.name),
+                              status: sub.status || "ACTIVE",
+                              sortOrder: Number(sub.sortOrder) || idx + 1,
+                          }
+                );
+            }
+        }
+
+        await category.save();
+
+        await ActivityLog.create({
+            action: "CATEGORY_UPDATED",
+            actorType: "ADMIN",
+            admin: req.admin?._id || null,
+            description: `Category updated: ${category.name}`,
+            metadata: { categoryId: category._id },
+        }).catch(() => {});
+
+        res.json({ success: true, message: "Category updated successfully", category });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message || "Failed to update category" });
+    }
+};
+
+export const deleteCategory = async (req, res) => {
+    try {
+        const category = await Category.findById(req.params.id);
+        if (!category) {
+            return res.status(404).json({ success: false, message: "Category not found" });
+        }
+
+        category.status = "INACTIVE";
+        await category.save();
+
+        await ActivityLog.create({
+            action: "CATEGORY_DEACTIVATED",
+            actorType: "ADMIN",
+            admin: req.admin?._id || null,
+            description: `Category deactivated: ${category.name}`,
+            metadata: { categoryId: category._id },
+        }).catch(() => {});
+
+        res.json({ success: true, message: "Category deactivated successfully" });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to deactivate category" });
+    }
+};
+
+// ========================================
+// DYNAMIC CATEGORY ATTRIBUTES
+// ========================================
+
+export const getPublicAttributes = async (req, res) => {
+    try {
+        const { categorySlug, subCategory } = req.query;
+        const filter = { status: "ACTIVE" };
+
+        if (categorySlug) {
+            filter.categorySlug = { $in: ["all", String(categorySlug).toLowerCase().trim()] };
+        }
+
+        let attributes = await CategoryAttribute.find(filter)
+            .sort({ sortOrder: 1, label: 1 })
+            .lean();
+
+        if (subCategory) {
+            const subLower = String(subCategory).toLowerCase().trim();
+            attributes = attributes.filter(
+                (attr) => !attr.subCategory || attr.subCategory.toLowerCase().trim() === subLower
+            );
+        }
+
+        res.json({ success: true, attributes });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to load attributes" });
+    }
+};
+
+export const getAdminAttributes = async (req, res) => {
+    try {
+        const filter = {};
+        if (req.query.categorySlug) {
+            filter.categorySlug = String(req.query.categorySlug).toLowerCase().trim();
+        }
+        const attributes = await CategoryAttribute.find(filter)
+            .sort({ categorySlug: 1, sortOrder: 1, label: 1 })
+            .lean();
+        res.json({ success: true, attributes });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to load attributes" });
+    }
+};
+
+export const createAttribute = async (req, res) => {
+    try {
+        const { categorySlug, subCategory, key, label, fieldType, options, placeholder, required, sortOrder, status } = req.body;
+
+        if (!categorySlug || !label) {
+            return res.status(400).json({ success: false, message: "Category and label are required" });
+        }
+
+        const formattedKey = (key || label)
+            .trim()
+            .replace(/[^a-zA-Z0-9]+(.)/g, (_, chr) => chr.toUpperCase())
+            .replace(/[^a-zA-Z0-9]/g, "")
+            .replace(/^[A-Z]/, (c) => c.toLowerCase());
+
+        if (!formattedKey) {
+            return res.status(400).json({ success: false, message: "Invalid attribute key" });
+        }
+
+        const parsedOptions = Array.isArray(options)
+            ? options.map((o) => String(o).trim()).filter(Boolean)
+            : typeof options === "string"
+                ? options.split(",").map((o) => o.trim()).filter(Boolean)
+                : [];
+
+        const attribute = await CategoryAttribute.create({
+            categorySlug: String(categorySlug).toLowerCase().trim(),
+            subCategory: subCategory ? String(subCategory).trim() : "",
+            key: formattedKey,
+            label: String(label).trim(),
+            fieldType: fieldType || "text",
+            options: parsedOptions,
+            placeholder: placeholder ? String(placeholder).trim() : "",
+            required: Boolean(required),
+            sortOrder: Number(sortOrder) || 0,
+            status: status === "INACTIVE" ? "INACTIVE" : "ACTIVE",
+        });
+
+        await ActivityLog.create({
+            action: "ATTRIBUTE_CREATED",
+            actorType: "ADMIN",
+            admin: req.admin?._id || null,
+            description: `Custom attribute "${attribute.label}" added to ${attribute.categorySlug}`,
+        }).catch(() => {});
+
+        res.status(201).json({ success: true, message: "Attribute created", attribute });
+    } catch (error) {
+        if (error.code === 11000) {
+            return res.status(409).json({
+                success: false,
+                message: "An attribute with this key already exists for that category",
+            });
+        }
+        res.status(500).json({ success: false, message: error.message || "Failed to create attribute" });
+    }
+};
+
+export const updateAttribute = async (req, res) => {
+    try {
+        const attribute = await CategoryAttribute.findById(req.params.id);
+        if (!attribute) {
+            return res.status(404).json({ success: false, message: "Attribute not found" });
+        }
+
+        const { categorySlug, subCategory, label, fieldType, options, placeholder, required, sortOrder, status } = req.body;
+
+        if (categorySlug !== undefined) attribute.categorySlug = String(categorySlug).toLowerCase().trim();
+        if (subCategory !== undefined) attribute.subCategory = String(subCategory).trim();
+        if (label !== undefined) attribute.label = String(label).trim();
+        if (fieldType !== undefined) attribute.fieldType = fieldType;
+        if (options !== undefined) {
+            attribute.options = Array.isArray(options)
+                ? options.map((o) => String(o).trim()).filter(Boolean)
+                : String(options).split(",").map((o) => o.trim()).filter(Boolean);
+        }
+        if (placeholder !== undefined) attribute.placeholder = String(placeholder).trim();
+        if (required !== undefined) attribute.required = Boolean(required);
+        if (sortOrder !== undefined) attribute.sortOrder = Number(sortOrder) || 0;
+        if (status !== undefined) attribute.status = status === "INACTIVE" ? "INACTIVE" : "ACTIVE";
+
+        await attribute.save();
+
+        await ActivityLog.create({
+            action: "ATTRIBUTE_UPDATED",
+            actorType: "ADMIN",
+            admin: req.admin?._id || null,
+            description: `Custom attribute "${attribute.label}" updated`,
+        }).catch(() => {});
+
+        res.json({ success: true, message: "Attribute updated", attribute });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message || "Failed to update attribute" });
+    }
+};
+
+export const deleteAttribute = async (req, res) => {
+    try {
+        const deleted = await CategoryAttribute.findByIdAndDelete(req.params.id);
+        if (!deleted) {
+            return res.status(404).json({ success: false, message: "Attribute not found" });
+        }
+
+        await ActivityLog.create({
+            action: "ATTRIBUTE_DELETED",
+            actorType: "ADMIN",
+            admin: req.admin?._id || null,
+            description: `Custom attribute "${deleted.label}" deleted`,
+        }).catch(() => {});
+
+        res.json({ success: true, message: "Attribute deleted" });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to delete attribute" });
+    }
+};

@@ -1,0 +1,1883 @@
+import crypto from "crypto";
+import jwt from "jsonwebtoken";
+import bcrypt from "bcryptjs";
+import mongoose from "mongoose";
+import connectDB from "../config/db.js";
+
+import Admin from "../models/Admin.js";
+import User from "../models/User.js";
+import Ad from "../models/Ad.js";
+import AdRevision from "../models/AdRevision.js";
+import Report from "../models/Report.js";
+import Notification from "../models/Notification.js";
+import ActivityLog from "../models/ActivityLog.js";
+import ContactMessage from "../models/ContactMessage.js";
+import Setting from "../models/Setting.js";
+import OTP from "../models/OTP.js";
+import {
+    ALL_PERMISSIONS,
+    ADMIN_ROLES,
+    PERMISSION_METADATA,
+    ROLE_DEFAULT_PERMISSIONS,
+    ROLE_LABELS,
+    resolveAdminPermissions,
+    hasPermission,
+    PERMISSIONS,
+} from "../config/permissions.js";
+import { normalizeMobile, sendNotifySMS } from "../utils/smsService.js";
+
+const generateAdminToken = (admin) => {
+    return jwt.sign(
+        {
+            id: admin._id,
+            type: "ADMIN",
+            role: admin.role,
+            tokenVersion: Number(admin.tokenVersion || 0),
+        },
+        process.env.JWT_SECRET,
+        { expiresIn: process.env.ADMIN_JWT_EXPIRES_IN || "1d" }
+    );
+};
+
+const generateOTP = () => crypto.randomInt(100000, 1000000).toString();
+const hashOTP = (otp) => crypto.createHash("sha256").update(String(otp)).digest("hex");
+
+const formatAdminResponse = (admin) => ({
+    id: admin._id,
+    _id: admin._id,
+    name: admin.name,
+    email: admin.email,
+    phone: admin.phone || admin.mobile || "",
+    mobile: admin.mobile || admin.phone || "",
+    role: admin.role,
+    roleLabel: ROLE_LABELS[admin.role] || admin.role,
+    permissions: resolveAdminPermissions(admin),
+    useCustomPermissions: Boolean(admin.useCustomPermissions),
+    status: admin.status,
+    requireOtp: Boolean(admin.requireOtp),
+    lastLoginAt: admin.lastLoginAt || null,
+});
+
+const maskPhoneNumber = (rawPhone) =>
+    String(rawPhone || "").replace(/^(\d{2,3})\d+(\d{3})$/, "$1*****$2");
+
+const buildIdentifierQuery = (rawIdentifier) => {
+    const identifier = String(rawIdentifier || "").trim();
+    const lower = identifier.toLowerCase();
+    let phoneNormalized = identifier.replace(/[\s\-()]+/g, "");
+    let phone94 = phoneNormalized;
+    if (phoneNormalized.startsWith("+94")) {
+        phone94 = phoneNormalized.slice(1);
+        phoneNormalized = "0" + phoneNormalized.slice(3);
+    } else if (phoneNormalized.startsWith("94") && phoneNormalized.length === 11) {
+        phoneNormalized = "0" + phoneNormalized.slice(2);
+    } else if (phoneNormalized.startsWith("0") && phoneNormalized.length === 10) {
+        phone94 = "94" + phoneNormalized.slice(1);
+    }
+
+    return {
+        identifier,
+        lower,
+        phoneNormalized,
+        query: {
+            $or: [
+                ...(lower.includes("@") ? [{ email: lower }] : []),
+                { phone: identifier },
+                { phone: phoneNormalized },
+                { phone: phone94 },
+                { mobile: identifier },
+                { mobile: phoneNormalized },
+                { mobile: phone94 },
+            ],
+        },
+    };
+};
+
+const createAdminOTP = async (phone, purpose, prefix, { reuseRecentOnCooldown = false } = {}) => {
+    const normalizedMobile = normalizeMobile(phone);
+    const recent = await OTP.findOne({
+        mobile: normalizedMobile,
+        purpose,
+        verified: false,
+        expiresAt: { $gt: new Date() },
+        createdAt: { $gt: new Date(Date.now() - 60 * 1000) },
+    });
+    if (recent) {
+        const elapsed = Math.floor((Date.now() - new Date(recent.createdAt).getTime()) / 1000);
+        const remaining = Math.max(1, 60 - elapsed);
+        if (reuseRecentOnCooldown) {
+            return { normalizedMobile, reused: true, cooldownSeconds: remaining };
+        }
+        const err = new Error(`Please wait ${remaining} seconds before requesting another OTP.`);
+        err.statusCode = 429;
+        throw err;
+    }
+
+    await OTP.deleteMany({ mobile: normalizedMobile, purpose });
+    const otp = generateOTP();
+    await OTP.create({
+        mobile: normalizedMobile,
+        otpHash: hashOTP(otp),
+        purpose,
+        expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+    });
+
+    await sendNotifySMS(normalizedMobile, `${prefix} ${otp}. Expires in 5 minutes.`);
+    return { normalizedMobile, reused: false, cooldownSeconds: 60 };
+};
+
+// ========================================
+// ADMIN AUTHENTICATION
+// ========================================
+
+export const login = async (req, res) => {
+    try {
+        if (mongoose.connection.readyState !== 1 && process.env.MONGO_URI) {
+            await connectDB().catch(() => {});
+        }
+
+        const rawIdentifier = req.body.identifier || req.body.email || req.body.phone || "";
+        const { password } = req.body;
+
+        if (!String(rawIdentifier).trim() || !password) {
+            return res.status(400).json({
+                success: false,
+                message: "Email or mobile number and password are required",
+            });
+        }
+
+        const { identifier, lower, phoneNormalized, query } = buildIdentifierQuery(rawIdentifier);
+
+        const admin = await Admin.findOne(query).select("+password");
+
+        if (!admin) {
+            // Backward compatibility: check legacy User account with elevated admin role
+            const legacyUser = await User.findOne({
+                $or: [{ email: lower }, { phone: identifier }, { phone: phoneNormalized }],
+                role: { $in: ["SUPER_ADMIN", "ADMIN", "MODERATOR", "AD_MANAGER"] },
+            });
+
+            if (legacyUser && legacyUser.password) {
+                if (legacyUser.status === "SUSPENDED") {
+                    return res.status(403).json({ success: false, message: "Account is suspended" });
+                }
+                const matchLegacy = await bcrypt.compare(password, legacyUser.password);
+                if (matchLegacy) {
+                    const token = jwt.sign({ id: legacyUser._id }, process.env.JWT_SECRET, {
+                        expiresIn: process.env.ADMIN_JWT_EXPIRES_IN || "1d",
+                    });
+                    const legacyAdminData = formatAdminResponse({
+                        _id: legacyUser._id,
+                        name: [legacyUser.firstName, legacyUser.lastName].filter(Boolean).join(" ") || "Admin",
+                        email: legacyUser.email || "",
+                        phone: legacyUser.phone,
+                        role: legacyUser.role,
+                        status: "ACTIVE",
+                        permissions: [],
+                        useCustomPermissions: false,
+                    });
+                    return res.json({
+                        success: true,
+                        message: "Admin login successful",
+                        token,
+                        admin: legacyAdminData,
+                    });
+                }
+            }
+
+            return res.status(401).json({
+                success: false,
+                message: "Invalid admin credentials",
+            });
+        }
+
+        if (admin.status !== "ACTIVE") {
+            return res.status(403).json({
+                success: false,
+                message: "Admin account is deactivated",
+            });
+        }
+
+        const isMatch = await admin.matchPassword(password);
+        if (!isMatch) {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid admin credentials",
+            });
+        }
+
+        // Admin login requires SMS OTP verification whenever ADMIN_2FA_ENABLED is not explicitly "false"
+        const requireOtp = process.env.ADMIN_2FA_ENABLED !== "false";
+        const contactPhone = admin.phone || admin.mobile;
+        if (requireOtp && contactPhone) {
+            const otpMeta = await createAdminOTP(
+                contactPhone,
+                "ADMIN_LOGIN",
+                "Your WeligamaAds admin login OTP is",
+                { reuseRecentOnCooldown: true }
+            );
+            return res.json({
+                success: true,
+                requiresOTP: true,
+                cooldownSeconds: otpMeta.cooldownSeconds,
+                message: otpMeta.reused
+                    ? "Enter the 6-digit OTP already sent to your registered mobile number."
+                    : "Password verified. OTP sent to your registered mobile number.",
+                adminId: admin._id,
+                mobile: maskPhoneNumber(contactPhone),
+            });
+        }
+
+        admin.lastLoginAt = new Date();
+        await admin.save();
+
+        const token = generateAdminToken(admin);
+        const adminData = formatAdminResponse(admin);
+
+        await ActivityLog.create({
+            action: "ADMIN_LOGIN",
+            actorType: "ADMIN",
+            admin: admin._id,
+            description: `Admin logged in: ${admin.email || admin.phone} (${admin.role})`,
+        }).catch(() => {});
+
+        return res.json({
+            success: true,
+            message: "Admin login successful",
+            token,
+            admin: adminData,
+        });
+    } catch (error) {
+        console.error("Admin login error:", error);
+        const isDbNetError =
+            error.name?.includes("Mongo") ||
+            String(error.message || "").includes("ECONNRESET");
+        return res.status(error.statusCode || (isDbNetError ? 503 : 500)).json({
+            success: false,
+            message: isDbNetError
+                ? "Database connection interrupted. Please try again in a moment."
+                : error.message || "Admin login failed",
+        });
+    }
+};
+
+export const verifyLoginOTP = async (req, res) => {
+    try {
+        if (mongoose.connection.readyState !== 1 && process.env.MONGO_URI) {
+            await connectDB().catch(() => {});
+        }
+
+        const { adminId, otp } = req.body;
+        if (!adminId || !otp) {
+            return res.status(400).json({ success: false, message: "Admin ID and OTP are required" });
+        }
+
+        const admin = await Admin.findById(adminId);
+        if (!admin || admin.status !== "ACTIVE") {
+            return res.status(403).json({ success: false, message: "Admin account unavailable" });
+        }
+
+        const normalizedMobile = normalizeMobile(admin.phone || admin.mobile);
+        const otpRecord = await OTP.findOne({
+            mobile: normalizedMobile,
+            purpose: "ADMIN_LOGIN",
+            verified: false,
+        }).sort({ createdAt: -1 });
+
+        if (!otpRecord || otpRecord.expiresAt < new Date()) {
+            if (otpRecord) await OTP.deleteOne({ _id: otpRecord._id });
+            return res.status(400).json({ success: false, message: "OTP expired or not found" });
+        }
+
+        if (otpRecord.attempts >= 5) {
+            await OTP.deleteOne({ _id: otpRecord._id });
+            return res.status(429).json({ success: false, message: "Too many invalid attempts" });
+        }
+
+        if (hashOTP(String(otp).trim()) !== otpRecord.otpHash) {
+            otpRecord.attempts += 1;
+            await otpRecord.save();
+            return res.status(400).json({ success: false, message: "Invalid OTP" });
+        }
+
+        await OTP.deleteOne({ _id: otpRecord._id });
+        admin.lastLoginAt = new Date();
+        await admin.save();
+
+        const token = generateAdminToken(admin);
+        const adminData = formatAdminResponse(admin);
+
+        await ActivityLog.create({
+            action: "ADMIN_LOGIN",
+            actorType: "ADMIN",
+            admin: admin._id,
+            description: `Admin logged in via OTP verification: ${admin.email || admin.phone}`,
+        }).catch(() => {});
+
+        res.json({ success: true, message: "Admin login successful", token, admin: adminData });
+    } catch (error) {
+        console.error("Verify login OTP error:", error);
+        res.status(500).json({ success: false, message: "OTP verification failed" });
+    }
+};
+
+export const resendLoginOTP = async (req, res) => {
+    try {
+        if (mongoose.connection.readyState !== 1 && process.env.MONGO_URI) {
+            await connectDB().catch(() => {});
+        }
+
+        const { adminId } = req.body;
+        if (!adminId) {
+            return res.status(400).json({ success: false, message: "Admin ID is required" });
+        }
+
+        const admin = await Admin.findById(adminId);
+        if (!admin || admin.status !== "ACTIVE") {
+            return res.status(403).json({ success: false, message: "Admin account unavailable" });
+        }
+
+        const contactPhone = admin.phone || admin.mobile;
+        if (!contactPhone) {
+            return res.status(400).json({ success: false, message: "No mobile number configured for admin" });
+        }
+
+        const otpMeta = await createAdminOTP(
+            contactPhone,
+            "ADMIN_LOGIN",
+            "Your WeligamaAds admin login OTP is"
+        );
+
+        res.json({
+            success: true,
+            cooldownSeconds: otpMeta.cooldownSeconds,
+            message: "A fresh 6-digit OTP has been sent to your registered mobile.",
+            mobile: maskPhoneNumber(contactPhone),
+        });
+    } catch (error) {
+        res.status(error.statusCode || 500).json({
+            success: false,
+            message: error.message || "Unable to resend OTP",
+        });
+    }
+};
+
+export const forgotPassword = async (req, res) => {
+    try {
+        if (mongoose.connection.readyState !== 1 && process.env.MONGO_URI) {
+            await connectDB().catch(() => {});
+        }
+
+        const rawIdentifier = req.body.identifier || req.body.email || req.body.phone || "";
+        if (!String(rawIdentifier).trim()) {
+            return res.status(400).json({ success: false, message: "Email or mobile number is required" });
+        }
+
+        const { query } = buildIdentifierQuery(rawIdentifier);
+        const admin = await Admin.findOne(query);
+        if (!admin || admin.status !== "ACTIVE") {
+            return res.status(404).json({ success: false, message: "Active admin account not found" });
+        }
+
+        await createAdminOTP(
+            admin.phone || admin.mobile,
+            "ADMIN_PASSWORD_RESET",
+            "Your WeligamaAds admin password reset OTP is"
+        );
+
+        const rawPhone = String(admin.phone || admin.mobile);
+        res.json({
+            success: true,
+            message: "Password reset OTP sent to registered mobile.",
+            adminId: admin._id,
+            mobile: maskPhoneNumber(rawPhone),
+        });
+    } catch (error) {
+        res.status(error.statusCode || 500).json({ success: false, message: error.message });
+    }
+};
+
+export const verifyResetOTP = async (req, res) => {
+    try {
+        const { adminId, otp } = req.body;
+        const admin = await Admin.findById(adminId);
+        if (!admin) return res.status(404).json({ success: false, message: "Admin not found" });
+
+        const normalizedMobile = normalizeMobile(admin.phone || admin.mobile);
+        const otpRecord = await OTP.findOne({
+            mobile: normalizedMobile,
+            purpose: "ADMIN_PASSWORD_RESET",
+            verified: false,
+        }).sort({ createdAt: -1 });
+
+        if (!otpRecord || otpRecord.expiresAt < new Date()) {
+            return res.status(400).json({ success: false, message: "Invalid or expired OTP" });
+        }
+
+        if (hashOTP(String(otp).trim()) !== otpRecord.otpHash) {
+            otpRecord.attempts += 1;
+            await otpRecord.save();
+            return res.status(400).json({ success: false, message: "Invalid OTP" });
+        }
+
+        otpRecord.verified = true;
+        await otpRecord.save();
+        res.json({ success: true, message: "OTP verified" });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "OTP verification failed" });
+    }
+};
+
+export const resetPassword = async (req, res) => {
+    try {
+        const { adminId, newPassword } = req.body;
+        if (!adminId || !newPassword || newPassword.length < 6) {
+            return res.status(400).json({ success: false, message: "Valid admin ID and 6+ character password required" });
+        }
+
+        const admin = await Admin.findById(adminId).select("+password");
+        if (!admin) return res.status(404).json({ success: false, message: "Admin not found" });
+
+        const normalizedMobile = normalizeMobile(admin.phone || admin.mobile);
+        const otpRecord = await OTP.findOne({
+            mobile: normalizedMobile,
+            purpose: "ADMIN_PASSWORD_RESET",
+            verified: true,
+        }).sort({ createdAt: -1 });
+
+        if (!otpRecord || otpRecord.expiresAt < new Date()) {
+            return res.status(400).json({ success: false, message: "Verify OTP before resetting password" });
+        }
+
+        admin.password = await bcrypt.hash(newPassword, 12);
+        admin.tokenVersion = Number(admin.tokenVersion || 0) + 1;
+        await admin.save();
+        await OTP.deleteOne({ _id: otpRecord._id });
+
+        await ActivityLog.create({
+            action: "ADMIN_PASSWORD_RESET",
+            actorType: "ADMIN",
+            admin: admin._id,
+            description: `Admin password reset: ${admin.email}`,
+        }).catch(() => {});
+
+        res.json({ success: true, message: "Admin password reset successfully" });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to reset password" });
+    }
+};
+
+export const logoutAll = async (req, res) => {
+    try {
+        if (!req.admin.isLegacyUserAdmin) {
+            await Admin.findByIdAndUpdate(req.admin._id, { $inc: { tokenVersion: 1 } });
+        }
+        res.json({ success: true, message: "Logged out of all devices" });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to logout all sessions" });
+    }
+};
+
+export const getAdminProfile = async (req, res) => {
+    res.json({
+        success: true,
+        admin: formatAdminResponse(req.admin),
+    });
+};
+
+export const updateAdminProfile = async (req, res) => {
+    try {
+        if (req.admin.isLegacyUserAdmin) {
+            return res.status(400).json({ success: false, message: "Legacy user admin profile cannot be edited here" });
+        }
+
+        const admin = await Admin.findById(req.admin._id);
+        if (!admin) return res.status(404).json({ success: false, message: "Admin not found" });
+
+        const { name, email, phone, mobile, requireOtp } = req.body;
+        if (name !== undefined) admin.name = name.trim();
+        if (email !== undefined) {
+            const cleanEmail = email.trim().toLowerCase();
+            admin.email = cleanEmail || undefined;
+        }
+        const nextPhone = phone !== undefined ? phone.trim() : mobile !== undefined ? mobile.trim() : undefined;
+        if (nextPhone !== undefined) {
+            admin.phone = nextPhone;
+            admin.mobile = nextPhone;
+        }
+        if (requireOtp !== undefined) admin.requireOtp = Boolean(requireOtp);
+
+        await admin.save();
+
+        res.json({
+            success: true,
+            message: "Admin profile updated",
+            admin: formatAdminResponse(admin),
+        });
+    } catch (error) {
+        if (error.code === 11000) {
+            return res.status(409).json({ success: false, message: "Email or phone is already used by another admin" });
+        }
+        res.status(500).json({ success: false, message: error.message || "Failed to update profile" });
+    }
+};
+
+export const changeAdminPassword = async (req, res) => {
+    try {
+        const { currentPassword, newPassword } = req.body;
+        if (!currentPassword || !newPassword || newPassword.length < 6) {
+            return res.status(400).json({ success: false, message: "Current password and 6+ char new password required" });
+        }
+
+        const admin = await Admin.findById(req.admin._id).select("+password");
+        if (!admin) return res.status(404).json({ success: false, message: "Admin not found" });
+
+        const match = await admin.matchPassword(currentPassword);
+        if (!match) {
+            return res.status(400).json({ success: false, message: "Current password is incorrect" });
+        }
+
+        admin.password = await bcrypt.hash(newPassword, 12);
+        admin.tokenVersion = Number(admin.tokenVersion || 0) + 1;
+        await admin.save();
+
+        res.json({ success: true, message: "Password changed successfully" });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to change password" });
+    }
+};
+
+// ========================================
+// ADMIN STAFF & ROLE PERMISSIONS
+// ========================================
+
+export const getPermissionsMeta = async (req, res) => {
+    res.json({
+        success: true,
+        roles: ADMIN_ROLES.map((r) => ({
+            key: r,
+            label: ROLE_LABELS[r] || r,
+            defaultPermissions: ROLE_DEFAULT_PERMISSIONS[r] || [],
+        })),
+        permissions: PERMISSION_METADATA,
+    });
+};
+
+export const getAdminStaff = async (req, res) => {
+    try {
+        const staff = await Admin.find().sort({ createdAt: -1 }).lean();
+        res.json({
+            success: true,
+            staff: staff.map(formatAdminResponse),
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to load admin staff" });
+    }
+};
+
+export const createAdminStaff = async (req, res) => {
+    try {
+        const { name, email, phone, mobile, password, role, permissions, useCustomPermissions, status } = req.body;
+        const contactPhone = (phone || mobile || "").trim();
+
+        if (!name || !email || !contactPhone || !password) {
+            return res.status(400).json({
+                success: false,
+                message: "Name, email, mobile/phone, and password are required",
+            });
+        }
+
+        if (password.length < 6) {
+            return res.status(400).json({ success: false, message: "Password must be at least 6 characters" });
+        }
+
+        const formattedRole = ADMIN_ROLES.includes(role) ? role : "MODERATOR";
+        const hashedPassword = await bcrypt.hash(password, 12);
+
+        const validPermissions = Array.isArray(permissions)
+            ? permissions.filter((p) => ALL_PERMISSIONS.includes(p))
+            : ROLE_DEFAULT_PERMISSIONS[formattedRole] || [];
+
+        const created = await Admin.create({
+            name: name.trim(),
+            email: email.trim().toLowerCase(),
+            phone: contactPhone,
+            mobile: contactPhone,
+            password: hashedPassword,
+            role: formattedRole,
+            permissions: validPermissions,
+            useCustomPermissions: Boolean(useCustomPermissions),
+            status: status === "INACTIVE" ? "INACTIVE" : "ACTIVE",
+        });
+
+        await ActivityLog.create({
+            action: "ADMIN_CREATED",
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            description: `Created staff account "${created.name}" (${created.role})`,
+            metadata: { targetAdminId: created._id, role: created.role, permissions: resolveAdminPermissions(created) },
+        }).catch(() => {});
+
+        res.status(201).json({
+            success: true,
+            message: "Staff account created successfully",
+            staff: formatAdminResponse(created),
+        });
+    } catch (error) {
+        if (error.code === 11000) {
+            return res.status(409).json({ success: false, message: "Email or phone already exists" });
+        }
+        res.status(500).json({ success: false, message: error.message || "Failed to create staff account" });
+    }
+};
+
+export const updateAdminStaff = async (req, res) => {
+    try {
+        const target = await Admin.findById(req.params.id);
+        if (!target) {
+            return res.status(404).json({ success: false, message: "Admin account not found" });
+        }
+
+        const { name, email, phone, mobile, role, permissions, useCustomPermissions, status, password } = req.body;
+        const previousRole = target.role;
+        const previousPerms = resolveAdminPermissions(target);
+
+        if (name !== undefined) target.name = name.trim();
+        if (email !== undefined) target.email = email.trim().toLowerCase();
+        const contactPhone = phone !== undefined ? phone.trim() : mobile !== undefined ? mobile.trim() : undefined;
+        if (contactPhone !== undefined) {
+            target.phone = contactPhone;
+            target.mobile = contactPhone;
+        }
+        if (role !== undefined && ADMIN_ROLES.includes(role)) {
+            target.role = role;
+        }
+        if (useCustomPermissions !== undefined) {
+            target.useCustomPermissions = Boolean(useCustomPermissions);
+        }
+        if (Array.isArray(permissions)) {
+            target.permissions = permissions.filter((p) => ALL_PERMISSIONS.includes(p));
+        } else if (role !== undefined && !target.useCustomPermissions) {
+            target.permissions = ROLE_DEFAULT_PERMISSIONS[target.role] || [];
+        }
+        if (status !== undefined) {
+            target.status = status === "INACTIVE" ? "INACTIVE" : "ACTIVE";
+        }
+        if (password && password.length >= 6) {
+            target.password = await bcrypt.hash(password, 12);
+            target.tokenVersion = Number(target.tokenVersion || 0) + 1;
+        }
+
+        await target.save();
+
+        const newPerms = resolveAdminPermissions(target);
+        const permsChanged =
+            previousRole !== target.role ||
+            JSON.stringify([...previousPerms].sort()) !== JSON.stringify([...newPerms].sort());
+
+        await ActivityLog.create({
+            action: permsChanged ? "PERMISSION_CHANGED" : "ADMIN_UPDATED",
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            description: `${permsChanged ? "Updated role/permissions" : "Updated profile"} for ${target.name} (${target.role})`,
+            metadata: { targetAdminId: target._id, role: target.role, permissions: newPerms },
+        }).catch(() => {});
+
+        res.json({
+            success: true,
+            message: "Staff account updated",
+            staff: formatAdminResponse(target),
+        });
+    } catch (error) {
+        if (error.code === 11000) {
+            return res.status(409).json({ success: false, message: "Email or phone already in use" });
+        }
+        res.status(500).json({ success: false, message: error.message || "Failed to update staff account" });
+    }
+};
+
+export const changeAdminStaffStatus = async (req, res) => {
+    try {
+        if (req.params.id === String(req.admin._id)) {
+            return res.status(400).json({ success: false, message: "You cannot deactivate your own account" });
+        }
+
+        const target = await Admin.findById(req.params.id);
+        if (!target) return res.status(404).json({ success: false, message: "Admin account not found" });
+
+        target.status = req.body.status === "INACTIVE" ? "INACTIVE" : "ACTIVE";
+        if (target.status === "INACTIVE") {
+            target.tokenVersion = Number(target.tokenVersion || 0) + 1;
+        }
+        await target.save();
+
+        await ActivityLog.create({
+            action: "ADMIN_STATUS_CHANGED",
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            description: `Admin "${target.name}" marked as ${target.status}`,
+            metadata: { targetAdminId: target._id, status: target.status },
+        }).catch(() => {});
+
+        res.json({ success: true, message: `Admin marked ${target.status}`, staff: formatAdminResponse(target) });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to change admin status" });
+    }
+};
+
+export const deleteAdminStaff = async (req, res) => {
+    try {
+        if (req.params.id === String(req.admin._id)) {
+            return res.status(400).json({ success: false, message: "You cannot delete your own account" });
+        }
+
+        const target = await Admin.findByIdAndDelete(req.params.id);
+        if (!target) return res.status(404).json({ success: false, message: "Admin not found" });
+
+        await ActivityLog.create({
+            action: "ADMIN_DELETED",
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            description: `Deleted admin staff account: ${target.name} (${target.email})`,
+        }).catch(() => {});
+
+        res.json({ success: true, message: "Staff account deleted" });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to delete staff account" });
+    }
+};
+
+// ========================================
+// USER MANAGEMENT
+// ========================================
+
+export const getUsers = async (req, res) => {
+    try {
+        const { search, status, accountType, page = 1, limit = 25 } = req.query;
+        const filter = {};
+
+        if (status) filter.status = status;
+        if (accountType) filter.accountType = accountType;
+
+        if (search) {
+            const regex = new RegExp(search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+            filter.$or = [
+                { firstName: regex },
+                { lastName: regex },
+                { phone: regex },
+                { email: regex },
+                { businessName: regex },
+                { area: regex },
+            ];
+        }
+
+        const pageNum = Math.max(Number(page) || 1, 1);
+        const limitNum = Math.min(Math.max(Number(limit) || 25, 1), 100);
+        const skip = (pageNum - 1) * limitNum;
+
+        const [users, total] = await Promise.all([
+            User.find(filter).select("-password").sort({ createdAt: -1 }).skip(skip).limit(limitNum).lean(),
+            User.countDocuments(filter),
+        ]);
+
+        const userIds = users.map((u) => u._id);
+        const adCounts = await Ad.aggregate([
+            { $match: { user: { $in: userIds } } },
+            {
+                $group: {
+                    _id: "$user",
+                    totalAds: { $sum: 1 },
+                    liveAds: {
+                        $sum: { $cond: [{ $in: ["$status", ["approved", "published"]] }, 1, 0] },
+                    },
+                    pendingAds: {
+                        $sum: { $cond: [{ $in: ["$status", ["pending", "pending_review"]] }, 1, 0] },
+                    },
+                },
+            },
+        ]);
+
+        const countMap = {};
+        adCounts.forEach((row) => {
+            countMap[String(row._id)] = row;
+        });
+
+        const enriched = users.map((u) => ({
+            ...u,
+            name: [u.firstName, u.lastName].filter(Boolean).join(" ").trim(),
+            adStats: countMap[String(u._id)] || { totalAds: 0, liveAds: 0, pendingAds: 0 },
+        }));
+
+        res.json({
+            success: true,
+            users: enriched,
+            total,
+            page: pageNum,
+            pages: Math.ceil(total / limitNum),
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to load users" });
+    }
+};
+
+export const getUser = async (req, res) => {
+    try {
+        const user = await User.findById(req.params.id).select("-password").lean();
+        if (!user) return res.status(404).json({ success: false, message: "User not found" });
+
+        const [ads, recentActivity] = await Promise.all([
+            Ad.find({ user: user._id }).sort({ createdAt: -1 }).limit(50).lean(),
+            ActivityLog.find({ user: user._id }).sort({ createdAt: -1 }).limit(30).lean(),
+        ]);
+
+        res.json({
+            success: true,
+            user: {
+                ...user,
+                name: [user.firstName, user.lastName].filter(Boolean).join(" ").trim(),
+            },
+            ads,
+            recentActivity,
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to load user details" });
+    }
+};
+
+export const suspendUser = async (req, res) => {
+    try {
+        const user = await User.findById(req.params.id);
+        if (!user) return res.status(404).json({ success: false, message: "User not found" });
+
+        user.status = "SUSPENDED";
+        user.suspendedReason = req.body?.reason?.trim() || "Suspended by administrator";
+        user.suspendedAt = new Date();
+        await user.save();
+
+        await ActivityLog.create({
+            action: "USER_SUSPENDED",
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            user: user._id,
+            description: `User suspended: ${user.firstName || ""} ${user.lastName || ""} (${user.phone})`,
+            metadata: { reason: user.suspendedReason },
+        }).catch(() => {});
+
+        res.json({ success: true, message: "User suspended successfully", user });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to suspend user" });
+    }
+};
+
+export const reactivateUser = async (req, res) => {
+    try {
+        const user = await User.findById(req.params.id);
+        if (!user) return res.status(404).json({ success: false, message: "User not found" });
+
+        user.status = "ACTIVE";
+        user.suspendedReason = "";
+        user.suspendedAt = null;
+        await user.save();
+
+        await ActivityLog.create({
+            action: "USER_REACTIVATED",
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            user: user._id,
+            description: `User reactivated: ${user.firstName || ""} ${user.lastName || ""} (${user.phone})`,
+        }).catch(() => {});
+
+        res.json({ success: true, message: "User reactivated successfully", user });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to reactivate user" });
+    }
+};
+
+export const deleteUser = async (req, res) => {
+    try {
+        const user = await User.findByIdAndDelete(req.params.id);
+        if (!user) return res.status(404).json({ success: false, message: "User not found" });
+
+        await ActivityLog.create({
+            action: "USER_DELETED",
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            description: `Deleted user: ${user.firstName || ""} ${user.lastName || ""} (${user.phone})`,
+        }).catch(() => {});
+
+        res.json({ success: true, message: "User deleted successfully" });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to delete user" });
+    }
+};
+
+// ========================================
+// ADVERTISEMENT MODERATION
+// ========================================
+
+const buildAdminAdFilter = (query) => {
+    const { status, category, location, search } = query;
+    const filter = {};
+
+    if (status) {
+        if (status === "pending_all") {
+            filter.status = { $in: ["pending", "pending_review", "edit_pending"] };
+        } else if (status === "live_all") {
+            filter.status = { $in: ["approved", "published"] };
+        } else if (status === "pending_review") {
+            filter.status = { $in: ["pending", "pending_review"] };
+        } else {
+            filter.status = status;
+        }
+    }
+
+    if (category) {
+        filter.category = { $regex: `^${String(category).trim()}$`, $options: "i" };
+    }
+
+    if (location) {
+        filter.location = { $regex: String(location).trim(), $options: "i" };
+    }
+
+    if (search) {
+        const regex = new RegExp(search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+        filter.$or = [
+            { title: regex },
+            { description: regex },
+            { location: regex },
+            { category: regex },
+            { brand: regex },
+            { model: regex },
+            { companyName: regex },
+            { businessName: regex },
+        ];
+    }
+
+    return filter;
+};
+
+export const getAds = async (req, res) => {
+    try {
+        const { sort = "newest", page = 1, limit = 20 } = req.query;
+        const filter = buildAdminAdFilter(req.query);
+
+        const sortMap = {
+            newest: { createdAt: -1 },
+            oldest: { createdAt: 1 },
+            price_asc: { price: 1, createdAt: -1 },
+            price_desc: { price: -1, createdAt: -1 },
+            most_viewed: { views: -1, createdAt: -1 },
+        };
+
+        const pageNum = Math.max(Number(page) || 1, 1);
+        const limitNum = Math.min(Math.max(Number(limit) || 20, 1), 100);
+        const skip = (pageNum - 1) * limitNum;
+
+        const [ads, total, countsAgg] = await Promise.all([
+            Ad.find(filter)
+                .populate("user", "firstName lastName phone area businessName")
+                .populate("approvedBy", "name email")
+                .populate("rejectedBy", "name email")
+                .populate("suspendedBy", "name email")
+                .sort(sortMap[sort] || sortMap.newest)
+                .skip(skip)
+                .limit(limitNum)
+                .lean(),
+            Ad.countDocuments(filter),
+            Ad.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }]),
+        ]);
+
+        const counts = {};
+        countsAgg.forEach((c) => {
+            counts[c._id || "unknown"] = c.count;
+        });
+
+        res.json({
+            success: true,
+            ads,
+            total,
+            page: pageNum,
+            pages: Math.ceil(total / limitNum),
+            counts,
+        });
+    } catch (error) {
+        console.error("Admin get ads error:", error);
+        res.status(500).json({ success: false, message: "Failed to load advertisements" });
+    }
+};
+
+export const getAd = async (req, res) => {
+    try {
+        const ad = await Ad.findById(req.params.id)
+            .populate("user", "firstName lastName phone email area accountType businessName status createdAt")
+            .populate("approvedBy", "name email role")
+            .populate("rejectedBy", "name email role")
+            .populate("suspendedBy", "name email role")
+            .lean();
+
+        if (!ad) {
+            return res.status(404).json({ success: false, message: "Advertisement not found" });
+        }
+
+        const [revisions, reports] = await Promise.all([
+            AdRevision.find({ ad: ad._id }).populate("submittedBy", "firstName lastName phone").sort({ createdAt: -1 }).lean(),
+            Report.find({ ad: ad._id }).sort({ createdAt: -1 }).lean(),
+        ]);
+
+        res.json({
+            success: true,
+            ad,
+            revisions,
+            reports,
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to get advertisement" });
+    }
+};
+
+export const createAdminAd = async (req, res) => {
+    try {
+        const imagePaths = req.files?.length ? req.files.map((f) => f.path) : [];
+        let customAttributes = {};
+        if (typeof req.body.customAttributes === "string" && req.body.customAttributes.trim()) {
+            try {
+                customAttributes = JSON.parse(req.body.customAttributes);
+            } catch {
+                return res.status(400).json({ success: false, message: "Invalid customAttributes JSON" });
+            }
+        } else if (req.body.customAttributes && typeof req.body.customAttributes === "object") {
+            customAttributes = req.body.customAttributes;
+        }
+
+        const requestedStatus = ["draft", "pending_review", "approved", "published"].includes(req.body.status)
+            ? req.body.status
+            : "published";
+
+        const canApproveDirectly = hasPermission(req.admin, PERMISSIONS.APPROVE_ADS);
+        const targetStatus =
+            (requestedStatus === "published" || requestedStatus === "approved") && !canApproveDirectly
+                ? "pending_review"
+                : requestedStatus;
+
+        const now = new Date();
+        const allowedFields = [
+            "title", "category", "subCategory", "description", "location",
+            "brand", "model", "year", "mileage", "engine", "condition", "type", "warranty",
+            "contactNumber", "whatsappNumber", "companyName", "jobType",
+            "petType", "gender", "breed", "age", "healthCondition", "vaccinated", "trained",
+            "propertyType", "landSize", "houseSize", "bedrooms", "bathrooms", "shopSize",
+            "parking", "purpose", "businessName",
+        ];
+        const payload = {};
+        for (const field of allowedFields) {
+            if (req.body[field] !== undefined) {
+                payload[field] = req.body[field];
+            }
+        }
+        if (req.body.negotiable !== undefined) {
+            payload.negotiable = req.body.negotiable === "true" || req.body.negotiable === true;
+        }
+        if (req.body.salary !== undefined && req.body.salary !== "") {
+            const sal = Number(req.body.salary);
+            if (!Number.isFinite(sal) || sal < 0) {
+                return res.status(400).json({ success: false, message: "Invalid salary value" });
+            }
+            payload.salary = String(sal);
+        }
+        if (req.body.price !== undefined && req.body.price !== "") {
+            const priceVal = Number(req.body.price);
+            if (!Number.isFinite(priceVal) || priceVal < 0) {
+                return res.status(400).json({ success: false, message: "Invalid price value" });
+            }
+            payload.price = priceVal;
+        }
+
+        const ad = await Ad.create({
+            ...payload,
+            customAttributes,
+            images: imagePaths.length > 0 ? imagePaths : Array.isArray(req.body.images) ? req.body.images : [],
+            image: imagePaths[0] || req.body.image || null,
+            status: targetStatus,
+            approvedBy: targetStatus === "published" || targetStatus === "approved" ? req.admin._id : null,
+            approvedAt: targetStatus === "published" || targetStatus === "approved" ? now : null,
+            publishedAt: targetStatus === "published" ? now : null,
+            moderationHistory: [
+                {
+                    action: "ADMIN_CREATED",
+                    fromStatus: "",
+                    toStatus: targetStatus,
+                    note: "Created from Admin Panel",
+                    actorType: "ADMIN",
+                    actorId: req.admin._id,
+                    actorName: req.admin.name,
+                },
+            ],
+        });
+
+        await ActivityLog.create({
+            action: "AD_CREATED_BY_ADMIN",
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            ad: ad._id,
+            description: `Admin created ad: ${ad.title || ad._id}`,
+        }).catch(() => {});
+
+        res.status(201).json({ success: true, message: "Advertisement created", ad });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message || "Failed to create advertisement" });
+    }
+};
+
+export const updateAdminAd = async (req, res) => {
+    try {
+        const ad = await Ad.findById(req.params.id);
+        if (!ad) return res.status(404).json({ success: false, message: "Advertisement not found" });
+
+        const editableFields = [
+            "title", "price", "category", "subCategory", "description", "location",
+            "brand", "model", "year", "mileage", "engine", "condition", "type", "warranty",
+            "contactNumber", "whatsappNumber", "companyName", "jobType", "salary",
+            "propertyType", "landSize", "houseSize", "bedrooms", "bathrooms", "shopSize",
+            "parking", "purpose", "businessName", "negotiable",
+        ];
+
+        editableFields.forEach((field) => {
+            if (req.body[field] !== undefined) {
+                ad[field] = req.body[field];
+            }
+        });
+
+        if (req.body.customAttributes !== undefined) {
+            if (typeof req.body.customAttributes === "string") {
+                try {
+                    ad.customAttributes = req.body.customAttributes.trim()
+                        ? JSON.parse(req.body.customAttributes)
+                        : {};
+                } catch {
+                    return res.status(400).json({ success: false, message: "Invalid customAttributes JSON" });
+                }
+            } else {
+                ad.customAttributes = req.body.customAttributes;
+            }
+        }
+
+        if (req.body.coordinates !== undefined) {
+            let coords = req.body.coordinates;
+            if (typeof coords === "string") {
+                try {
+                    coords = coords.trim() ? JSON.parse(coords) : null;
+                } catch {
+                    return res.status(400).json({ success: false, message: "Invalid coordinates JSON" });
+                }
+            }
+            if (coords && Number.isFinite(Number(coords.lat)) && Number.isFinite(Number(coords.lng))) {
+                ad.coordinates = { lat: Number(coords.lat), lng: Number(coords.lng) };
+                ad.coordinateSource = "verified";
+            }
+        }
+
+        if (req.files?.length > 0) {
+            const newImgs = req.files.map((f) => f.path);
+            ad.images = [...(ad.images || []), ...newImgs];
+            ad.image = ad.images[0] || null;
+        }
+
+        ad.moderationHistory.push({
+            action: "EDITED_BY_ADMIN",
+            fromStatus: ad.status,
+            toStatus: ad.status,
+            note: req.body.moderationNote || "Edited by administrator",
+            actorType: "ADMIN",
+            actorId: req.admin._id,
+            actorName: req.admin.name,
+        });
+
+        await ad.save();
+
+        await ActivityLog.create({
+            action: "AD_EDITED",
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            ad: ad._id,
+            user: ad.user || null,
+            description: `Advertisement edited: ${ad.title || ad._id}`,
+        }).catch(() => {});
+
+        res.json({ success: true, message: "Advertisement updated", ad });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message || "Failed to update advertisement" });
+    }
+};
+
+export const approveAd = async (req, res) => {
+    try {
+        const ad = await Ad.findById(req.params.id);
+        if (!ad) return res.status(404).json({ success: false, message: "Advertisement not found" });
+
+        const now = new Date();
+        const publishNow = req.body?.publishNow !== false && req.body?.publishNow !== "false";
+        const scheduledDate = req.body?.publishAt ? new Date(req.body.publishAt) : null;
+        const isFutureSchedule = !publishNow && scheduledDate && scheduledDate > now;
+
+        const fromStatus = ad.status;
+        const toStatus = isFutureSchedule ? "approved" : "published";
+
+        ad.status = toStatus;
+        ad.approvedBy = req.admin._id;
+        ad.approvedAt = now;
+        ad.rejectionReason = "";
+        ad.correctionNote = "";
+        if (isFutureSchedule) {
+            ad.publishAt = scheduledDate;
+        } else {
+            ad.publishedAt = now;
+        }
+
+        ad.moderationHistory.push({
+            action: isFutureSchedule ? "APPROVED_SCHEDULED" : "APPROVED_AND_PUBLISHED",
+            fromStatus,
+            toStatus,
+            note: req.body?.note || (isFutureSchedule ? `Scheduled for ${scheduledDate.toISOString()}` : "Approved and published"),
+            actorType: "ADMIN",
+            actorId: req.admin._id,
+            actorName: req.admin.name,
+        });
+
+        await ad.save();
+
+        if (ad.user) {
+            await Notification.create({
+                user: ad.user,
+                ad: ad._id,
+                type: isFutureSchedule ? "AD_APPROVED" : "AD_PUBLISHED",
+                title: isFutureSchedule ? "Advertisement Approved" : "Advertisement Published",
+                message: isFutureSchedule
+                    ? `Your ad "${ad.title || "Listing"}" was approved and scheduled to publish.`
+                    : `Great news! Your ad "${ad.title || "Listing"}" is now live on WeligamaAds.`,
+            }).catch(() => {});
+        }
+
+        await ActivityLog.create({
+            action: "AD_APPROVED",
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            user: ad.user || null,
+            ad: ad._id,
+            description: `Advertisement approved (${toStatus}): ${ad.title || ad._id}`,
+        }).catch(() => {});
+
+        res.json({ success: true, message: `Advertisement ${toStatus} successfully`, ad });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to approve advertisement" });
+    }
+};
+
+export const publishAd = async (req, res) => {
+    try {
+        const ad = await Ad.findById(req.params.id);
+        if (!ad) return res.status(404).json({ success: false, message: "Advertisement not found" });
+
+        const now = new Date();
+        const fromStatus = ad.status;
+        ad.status = "published";
+        ad.publishedAt = now;
+        if (!ad.approvedBy) ad.approvedBy = req.admin._id;
+        if (!ad.approvedAt) ad.approvedAt = now;
+
+        ad.moderationHistory.push({
+            action: "PUBLISHED",
+            fromStatus,
+            toStatus: "published",
+            note: req.body?.note || "Published by administrator",
+            actorType: "ADMIN",
+            actorId: req.admin._id,
+            actorName: req.admin.name,
+        });
+        await ad.save();
+
+        if (ad.user) {
+            await Notification.create({
+                user: ad.user,
+                ad: ad._id,
+                type: "AD_PUBLISHED",
+                title: "Advertisement Published",
+                message: `Your ad "${ad.title || "Listing"}" is now published.`,
+            }).catch(() => {});
+        }
+
+        await ActivityLog.create({
+            action: "AD_PUBLISHED",
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            user: ad.user || null,
+            ad: ad._id,
+            description: `Advertisement published: ${ad.title || ad._id}`,
+        }).catch(() => {});
+
+        res.json({ success: true, message: "Advertisement published", ad });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to publish advertisement" });
+    }
+};
+
+export const rejectAd = async (req, res) => {
+    try {
+        const ad = await Ad.findById(req.params.id);
+        if (!ad) return res.status(404).json({ success: false, message: "Advertisement not found" });
+
+        const reason = String(req.body?.reason || "").trim();
+        if (!reason) {
+            return res.status(400).json({ success: false, message: "Rejection reason is required" });
+        }
+
+        const fromStatus = ad.status;
+        ad.status = "rejected";
+        ad.rejectedBy = req.admin._id;
+        ad.rejectedAt = new Date();
+        ad.rejectionReason = reason;
+
+        if (req.body?.note) {
+            ad.moderationNotes.push({
+                note: String(req.body.note).trim(),
+                admin: req.admin._id,
+                adminName: req.admin.name,
+            });
+        }
+
+        ad.moderationHistory.push({
+            action: "REJECTED",
+            fromStatus,
+            toStatus: "rejected",
+            reason,
+            note: req.body?.note || "",
+            actorType: "ADMIN",
+            actorId: req.admin._id,
+            actorName: req.admin.name,
+        });
+        await ad.save();
+
+        if (ad.user) {
+            await Notification.create({
+                user: ad.user,
+                ad: ad._id,
+                type: "AD_REJECTED",
+                title: "Advertisement Rejected",
+                message: `Your ad "${ad.title || "Listing"}" was rejected. Reason: ${reason}`,
+            }).catch(() => {});
+        }
+
+        await ActivityLog.create({
+            action: "AD_REJECTED",
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            user: ad.user || null,
+            ad: ad._id,
+            description: `Advertisement rejected: ${ad.title || ad._id} (${reason})`,
+        }).catch(() => {});
+
+        res.json({ success: true, message: "Advertisement rejected", ad });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to reject advertisement" });
+    }
+};
+
+export const requestCorrection = async (req, res) => {
+    try {
+        const ad = await Ad.findById(req.params.id);
+        if (!ad) return res.status(404).json({ success: false, message: "Advertisement not found" });
+
+        const reason = String(req.body?.reason || req.body?.note || "").trim();
+        if (!reason) {
+            return res.status(400).json({ success: false, message: "Correction details are required" });
+        }
+
+        const fromStatus = ad.status;
+        ad.status = "correction_requested";
+        ad.correctionRequestedAt = new Date();
+        ad.correctionNote = reason;
+
+        ad.moderationHistory.push({
+            action: "CORRECTION_REQUESTED",
+            fromStatus,
+            toStatus: "correction_requested",
+            reason,
+            actorType: "ADMIN",
+            actorId: req.admin._id,
+            actorName: req.admin.name,
+        });
+        await ad.save();
+
+        if (ad.user) {
+            await Notification.create({
+                user: ad.user,
+                ad: ad._id,
+                type: "AD_CORRECTION_REQUESTED",
+                title: "Corrections Requested",
+                message: `Please update your ad "${ad.title || "Listing"}": ${reason}`,
+            }).catch(() => {});
+        }
+
+        await ActivityLog.create({
+            action: "AD_CORRECTION_REQUESTED",
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            user: ad.user || null,
+            ad: ad._id,
+            description: `Correction requested for ad "${ad.title || ad._id}": ${reason}`,
+        }).catch(() => {});
+
+        res.json({ success: true, message: "Correction requested from advertiser", ad });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to request correction" });
+    }
+};
+
+export const suspendAd = async (req, res) => {
+    try {
+        const ad = await Ad.findById(req.params.id);
+        if (!ad) return res.status(404).json({ success: false, message: "Advertisement not found" });
+
+        const reason = String(req.body?.reason || "Suspended by administrator").trim();
+        const fromStatus = ad.status;
+
+        ad.status = "suspended";
+        ad.suspendedBy = req.admin._id;
+        ad.suspendedAt = new Date();
+        ad.suspensionReason = reason;
+
+        ad.moderationHistory.push({
+            action: "SUSPENDED",
+            fromStatus,
+            toStatus: "suspended",
+            reason,
+            note: req.body?.note || "",
+            actorType: "ADMIN",
+            actorId: req.admin._id,
+            actorName: req.admin.name,
+        });
+        await ad.save();
+
+        if (ad.user) {
+            await Notification.create({
+                user: ad.user,
+                ad: ad._id,
+                type: "AD_SUSPENDED",
+                title: "Advertisement Suspended",
+                message: `Your ad "${ad.title || "Listing"}" was suspended. Reason: ${reason}`,
+            }).catch(() => {});
+        }
+
+        await ActivityLog.create({
+            action: "AD_SUSPENDED",
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            user: ad.user || null,
+            ad: ad._id,
+            description: `Advertisement suspended: ${ad.title || ad._id}`,
+            metadata: { reason },
+        }).catch(() => {});
+
+        res.json({ success: true, message: "Advertisement suspended", ad });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to suspend advertisement" });
+    }
+};
+
+export const reactivateAd = async (req, res) => {
+    try {
+        const ad = await Ad.findById(req.params.id);
+        if (!ad) return res.status(404).json({ success: false, message: "Advertisement not found" });
+
+        const fromStatus = ad.status;
+        ad.status = "published";
+        ad.suspendedBy = null;
+        ad.suspendedAt = null;
+        ad.suspensionReason = "";
+        if (!ad.publishedAt) ad.publishedAt = new Date();
+
+        ad.moderationHistory.push({
+            action: "REACTIVATED",
+            fromStatus,
+            toStatus: "published",
+            note: req.body?.note || "Reactivated by administrator",
+            actorType: "ADMIN",
+            actorId: req.admin._id,
+            actorName: req.admin.name,
+        });
+        await ad.save();
+
+        if (ad.user) {
+            await Notification.create({
+                user: ad.user,
+                ad: ad._id,
+                type: "AD_REACTIVATED",
+                title: "Advertisement Reactivated",
+                message: `Your ad "${ad.title || "Listing"}" has been reactivated and is live again.`,
+            }).catch(() => {});
+        }
+
+        await ActivityLog.create({
+            action: "AD_REACTIVATED",
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            user: ad.user || null,
+            ad: ad._id,
+            description: `Advertisement reactivated: ${ad.title || ad._id}`,
+        }).catch(() => {});
+
+        res.json({ success: true, message: "Advertisement reactivated", ad });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to reactivate advertisement" });
+    }
+};
+
+export const addModerationNote = async (req, res) => {
+    try {
+        const ad = await Ad.findById(req.params.id);
+        if (!ad) return res.status(404).json({ success: false, message: "Advertisement not found" });
+
+        const note = String(req.body?.note || "").trim();
+        if (!note) return res.status(400).json({ success: false, message: "Note content is required" });
+
+        ad.moderationNotes.push({
+            note,
+            admin: req.admin._id,
+            adminName: req.admin.name,
+        });
+
+        ad.moderationHistory.push({
+            action: "INTERNAL_NOTE",
+            fromStatus: ad.status,
+            toStatus: ad.status,
+            note,
+            actorType: "ADMIN",
+            actorId: req.admin._id,
+            actorName: req.admin.name,
+        });
+
+        await ad.save();
+
+        res.json({ success: true, message: "Internal moderation note added", ad });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to add note" });
+    }
+};
+
+export const bulkModerateAds = async (req, res) => {
+    try {
+        const { ids, action, reason } = req.body;
+        if (!Array.isArray(ids) || ids.length === 0 || !action) {
+            return res.status(400).json({ success: false, message: "Ad IDs and action are required" });
+        }
+
+        const actionPermissionMap = {
+            approve: PERMISSIONS.APPROVE_ADS,
+            reject: PERMISSIONS.REJECT_ADS,
+            suspend: PERMISSIONS.SUSPEND_ADS,
+            reactivate: PERMISSIONS.SUSPEND_ADS,
+            delete: PERMISSIONS.DELETE_ADS,
+        };
+
+        const requiredPerm = actionPermissionMap[action];
+        if (!requiredPerm) {
+            return res.status(400).json({ success: false, message: "Invalid bulk action" });
+        }
+
+        if (!hasPermission(req.admin, requiredPerm)) {
+            return res.status(403).json({
+                success: false,
+                message: `Access denied. Missing permission: ${requiredPerm}`,
+            });
+        }
+
+        if (action === "reject" && !String(reason || "").trim()) {
+            return res.status(400).json({ success: false, message: "Rejection reason is required" });
+        }
+
+        const now = new Date();
+        let affected = 0;
+
+        if (action === "delete") {
+            const delRes = await Ad.deleteMany({ _id: { $in: ids } });
+            affected = delRes.deletedCount;
+        } else {
+            const statusMap = {
+                approve: "published",
+                reject: "rejected",
+                suspend: "suspended",
+                reactivate: "published",
+            };
+            const nextStatus = statusMap[action];
+            const ads = await Ad.find({ _id: { $in: ids } });
+
+            for (const ad of ads) {
+                const fromStatus = ad.status;
+                ad.status = nextStatus;
+                if (action === "approve" || action === "reactivate") {
+                    ad.approvedBy = req.admin._id;
+                    ad.approvedAt = now;
+                    ad.publishedAt = ad.publishedAt || now;
+                    ad.suspensionReason = "";
+                }
+                if (action === "reject") {
+                    ad.rejectedBy = req.admin._id;
+                    ad.rejectedAt = now;
+                    ad.rejectionReason = String(reason).trim();
+                }
+                if (action === "suspend") {
+                    ad.suspendedBy = req.admin._id;
+                    ad.suspendedAt = now;
+                    ad.suspensionReason = String(reason || "Bulk suspended by admin").trim();
+                }
+                ad.moderationHistory.push({
+                    action: `BULK_${action.toUpperCase()}`,
+                    fromStatus,
+                    toStatus: nextStatus,
+                    reason: reason || "",
+                    actorType: "ADMIN",
+                    actorId: req.admin._id,
+                    actorName: req.admin.name,
+                });
+                await ad.save();
+                affected += 1;
+            }
+        }
+
+        await ActivityLog.create({
+            action: `BULK_AD_${action.toUpperCase()}`,
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            description: `Bulk ${action} applied to ${affected} advertisements`,
+            metadata: { ids, reason: reason || "" },
+        }).catch(() => {});
+
+        res.json({ success: true, message: `Updated ${affected} advertisement(s)`, affected });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Bulk moderation failed" });
+    }
+};
+
+export const deleteAd = async (req, res) => {
+    try {
+        const ad = await Ad.findByIdAndDelete(req.params.id);
+        if (!ad) return res.status(404).json({ success: false, message: "Advertisement not found" });
+
+        await ActivityLog.create({
+            action: "AD_DELETED",
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            user: ad.user || null,
+            description: `Advertisement deleted by admin: ${ad.title || ad._id}`,
+        }).catch(() => {});
+
+        res.json({ success: true, message: "Advertisement deleted permanently" });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to delete advertisement" });
+    }
+};
+
+export const approveRevision = async (req, res) => {
+    try {
+        const revision = await AdRevision.findOne({ _id: req.params.revisionId, ad: req.params.id });
+        if (!revision || revision.status !== "PENDING") {
+            return res.status(404).json({ success: false, message: "Pending revision not found" });
+        }
+
+        const ad = await Ad.findById(req.params.id);
+        if (!ad) return res.status(404).json({ success: false, message: "Ad not found" });
+
+        Object.assign(ad, revision.proposedData);
+        ad.status = "published";
+        ad.moderationHistory.push({
+            action: "EDIT_REVISION_APPROVED",
+            fromStatus: "edit_pending",
+            toStatus: "published",
+            actorType: "ADMIN",
+            actorId: req.admin._id,
+            actorName: req.admin.name,
+        });
+        await ad.save();
+
+        revision.status = "APPROVED";
+        revision.reviewedBy = req.admin._id;
+        revision.reviewedAt = new Date();
+        await revision.save();
+
+        res.json({ success: true, message: "Edit revision approved", ad, revision });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to approve revision" });
+    }
+};
+
+export const rejectRevision = async (req, res) => {
+    try {
+        const revision = await AdRevision.findOne({ _id: req.params.revisionId, ad: req.params.id });
+        if (!revision || revision.status !== "PENDING") {
+            return res.status(404).json({ success: false, message: "Pending revision not found" });
+        }
+
+        const ad = await Ad.findById(req.params.id);
+        if (ad) {
+            ad.status = "published";
+            ad.moderationHistory.push({
+                action: "EDIT_REVISION_REJECTED",
+                fromStatus: "edit_pending",
+                toStatus: "published",
+                reason: req.body?.reason || "",
+                actorType: "ADMIN",
+                actorId: req.admin._id,
+                actorName: req.admin.name,
+            });
+            await ad.save();
+        }
+
+        revision.status = "REJECTED";
+        revision.rejectionReason = req.body?.reason || "";
+        revision.reviewedBy = req.admin._id;
+        revision.reviewedAt = new Date();
+        await revision.save();
+
+        res.json({ success: true, message: "Edit revision rejected", ad, revision });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to reject revision" });
+    }
+};
+
+// ========================================
+// REPORTS
+// ========================================
+
+export const getReports = async (req, res) => {
+    try {
+        const { status } = req.query;
+        const filter = status ? { status } : {};
+
+        const reports = await Report.find(filter)
+            .populate("ad", "title category location price status images")
+            .populate("reporterUser", "firstName lastName phone")
+            .populate("resolvedBy", "name email")
+            .sort({ createdAt: -1 })
+            .lean();
+
+        res.json({ success: true, reports });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to load reports" });
+    }
+};
+
+export const resolveReport = async (req, res) => {
+    try {
+        const report = await Report.findById(req.params.id);
+        if (!report) return res.status(404).json({ success: false, message: "Report not found" });
+
+        const { status = "RESOLVED", resolutionNote = "", suspendAd: shouldSuspend = false } = req.body;
+        report.status = ["OPEN", "UNDER_REVIEW", "RESOLVED", "DISMISSED"].includes(status) ? status : "RESOLVED";
+        report.resolutionNote = resolutionNote.trim();
+        report.resolvedBy = req.admin._id;
+        report.resolvedAt = new Date();
+        await report.save();
+
+        if (shouldSuspend && hasPermission(req.admin, PERMISSIONS.SUSPEND_ADS) && report.ad) {
+            const ad = await Ad.findById(report.ad);
+            if (ad) {
+                const prev = ad.status;
+                ad.status = "suspended";
+                ad.suspendedBy = req.admin._id;
+                ad.suspendedAt = new Date();
+                ad.suspensionReason = resolutionNote || `Suspended due to report: ${report.reason}`;
+                ad.moderationHistory.push({
+                    action: "SUSPENDED_FROM_REPORT",
+                    fromStatus: prev,
+                    toStatus: "suspended",
+                    reason: ad.suspensionReason,
+                    actorType: "ADMIN",
+                    actorId: req.admin._id,
+                    actorName: req.admin.name,
+                });
+                await ad.save();
+            }
+        }
+
+        await ActivityLog.create({
+            action: "REPORT_RESOLVED",
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            ad: report.ad,
+            description: `Report marked ${report.status}${shouldSuspend ? " & ad suspended" : ""}`,
+        }).catch(() => {});
+
+        res.json({ success: true, message: "Report updated", report });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to update report" });
+    }
+};
+
+// ========================================
+// SETTINGS & CONTACT INBOX
+// ========================================
+
+export const getSettings = async (req, res) => {
+    try {
+        const settings = await Setting.findOneAndUpdate(
+            { key: "platform_settings" },
+            { $setOnInsert: { key: "platform_settings" } },
+            { upsert: true, returnDocument: "after" }
+        );
+        res.json({ success: true, settings });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to load settings" });
+    }
+};
+
+export const updateSettings = async (req, res) => {
+    try {
+        const allowed = [
+            "siteName", "tagline", "supportPhone", "supportEmail", "whatsappSupport",
+            "smsAdminOnNewAd", "smsUserOnModeration", "requireApprovalForEdits",
+            "autoPublishApprovedAds", "autoApproveLegacyPending",
+            "mapDefaultLat", "mapDefaultLng", "mapDefaultZoom",
+        ];
+        const update = {};
+        allowed.forEach((field) => {
+            if (req.body[field] !== undefined) {
+                update[field] = req.body[field];
+            }
+        });
+
+        const settings = await Setting.findOneAndUpdate(
+            { key: "platform_settings" },
+            { $set: update },
+            { upsert: true, returnDocument: "after" }
+        );
+
+        await ActivityLog.create({
+            action: "SETTINGS_UPDATED",
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            description: "Platform settings updated",
+            metadata: update,
+        }).catch(() => {});
+
+        res.json({ success: true, message: "Settings updated successfully", settings });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to update settings" });
+    }
+};
+
+export const getContactMessages = async (req, res) => {
+    try {
+        const messages = await ContactMessage.find().sort({ createdAt: -1 }).lean();
+        res.json({ success: true, messages });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to load messages" });
+    }
+};
+
+export const deleteContactMessage = async (req, res) => {
+    try {
+        await ContactMessage.findByIdAndDelete(req.params.id);
+        res.json({ success: true, message: "Contact message deleted" });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to delete message" });
+    }
+};

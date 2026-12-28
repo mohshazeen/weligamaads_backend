@@ -1,77 +1,160 @@
-import Ad from "../models/Ad.js";
-import cloudinary from "../config/cloudinary.js";
 import fs from "fs";
+import Ad from "../models/Ad.js";
+import AdRevision from "../models/AdRevision.js";
+import Category from "../models/Category.js";
+import LocationArea from "../models/LocationArea.js";
+import Report from "../models/Report.js";
+import Notification from "../models/Notification.js";
+import ActivityLog from "../models/ActivityLog.js";
+import Setting from "../models/Setting.js";
+import cloudinary from "../config/cloudinary.js";
+import { notifyAllActiveAdminsAdForReview } from "../utils/smsService.js";
+import { findAreaCoordinate } from "../config/weligamaAreas.js";
+
+export const PUBLIC_AD_STATUSES = ["approved", "published", "edit_pending"];
+
+const safeIncrementViews = async (adId) => {
+    try {
+        const updated = await Ad.findOneAndUpdate(
+            { _id: adId, status: { $in: PUBLIC_AD_STATUSES } },
+            [{ $set: { views: { $add: [{ $ifNull: ["$views", 0] }, 1] } } }],
+            { returnDocument: "after", select: "views status" }
+        ).lean();
+        if (updated) {
+            return Number(updated.views || 0);
+        }
+    } catch {
+        const doc = await Ad.findById(adId).select("views status").catch(() => null);
+        if (doc && PUBLIC_AD_STATUSES.includes(doc.status)) {
+            const nextViews = Number(doc.views || 0) + 1;
+            await Ad.updateOne({ _id: adId }, { $set: { views: nextViews } }).catch(() => {});
+            return nextViews;
+        }
+    }
+    return null;
+};
+
+const safeLower = (val) =>
+    typeof val === "string" ? val.toLowerCase().trim() : undefined;
+
+const safeQueryStr = (val) =>
+    typeof val === "string" ? val.trim() : "";
+
+const parseJsonMaybe = (val, fallback) => {
+    if (val === undefined || val === null || val === "") return fallback;
+    if (typeof val === "object") return val;
+    try {
+        return JSON.parse(val);
+    } catch {
+        return fallback;
+    }
+};
+
+const extractUploadedImages = async (files = []) => {
+    if (!files || files.length === 0) return [];
+
+    const urls = await Promise.all(
+        files.map(async (file) => {
+            if (file.path && file.path.startsWith("http")) {
+                return file.path;
+            }
+            const result = await cloudinary.uploader.upload(file.path, {
+                folder: "weligama_ads",
+            });
+            try {
+                if (fs.existsSync(file.path)) {
+                    fs.unlinkSync(file.path);
+                }
+            } catch (err) {
+                console.error("File delete error:", err);
+            }
+            return result.secure_url;
+        })
+    );
+
+    return urls.filter(Boolean);
+};
 
 // CREATE AD
-// CREATE AD
-
 export const createAd = async (req, res) => {
     try {
-        console.log("USER:", req.user);
-        console.log("FILES:", req.files);
-        console.log("BODY:", req.body);
-
         if (!req.user) {
             return res.status(401).json({
-                message: "User not authenticated"
+                message: "User not authenticated",
             });
         }
-        const minDelay = 10 * 60 * 1000;     // 10 mins
-        const maxDelay = 120 * 60 * 1000;    // 2 hours
 
-        const randomDelay = Math.floor(Math.random() * (maxDelay - minDelay)) + minDelay;
-
-        let imagePaths = [];
-
-        if (req.files && req.files.length > 0) {
-
-            const uploadPromises = req.files.map(async (file) => {
-                try {
-                    console.log("Uploading:", file.path);
-
-                    const result = await cloudinary.uploader.upload(file.path, {
-                        folder: "weligama_ads",
-                    });
-
-                    return result;
-                } catch (err) {
-                    console.error("Cloudinary error:", err);
-                    throw err;
-                }
-            });
-
-            const results = await Promise.all(uploadPromises);
-
-
-
-            imagePaths = results.map(r => r.secure_url);
-
-            // 🧹 delete local temp files
-            req.files.forEach(file => {
-                try {
-                    if (fs.existsSync(file.path)) {
-                        fs.unlinkSync(file.path);
-                    }
-                } catch (err) {
-                    console.error("File delete error:", err);
-                }
+        if (req.user.status === "SUSPENDED") {
+            return res.status(403).json({
+                message: "Your account is suspended",
             });
         }
+
+        const imagePaths = await extractUploadedImages(req.files);
 
         if (Array.isArray(req.body.category)) {
             req.body.category = req.body.category[0];
         }
 
-        const safeLower = (val) =>
-            typeof val === "string" ? val.toLowerCase().trim() : undefined;
+        const categoryVal = String(req.body.category || "").trim();
+        const locationVal = String(req.body.location || "").trim();
+        const titleOrTypeVal = String(req.body.title || req.body.propertyType || "").trim();
+
+        if (!categoryVal || !locationVal || !titleOrTypeVal) {
+            return res.status(400).json({
+                message: "Category, location, and listing title are required",
+            });
+        }
+
+        if (req.body.price !== undefined && req.body.price !== "") {
+            const parsedPrice = Number(req.body.price);
+            if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+                return res.status(400).json({ message: "Price must be a valid non-negative number" });
+            }
+        }
+        if (req.body.salary !== undefined && req.body.salary !== "") {
+            const parsedSalary = Number(req.body.salary);
+            if (!Number.isFinite(parsedSalary) || parsedSalary < 0) {
+                return res.status(400).json({ message: "Salary must be a valid non-negative number" });
+            }
+        }
+
+        const isDraft =
+            req.body.isDraft === "true" ||
+            req.body.isDraft === true ||
+            req.body.status === "draft";
+
+        const customAttributes = parseJsonMaybe(req.body.customAttributes, {});
+        const businessInfo = parseJsonMaybe(req.body.businessInfo, {});
+        const parsedCoords = parseJsonMaybe(req.body.coordinates, null);
+
+        let coordinates = { lat: null, lng: null };
+        let coordinateSource = "none";
+        if (
+            parsedCoords &&
+            Number.isFinite(Number(parsedCoords.lat)) &&
+            Number.isFinite(Number(parsedCoords.lng))
+        ) {
+            coordinates = {
+                lat: Number(parsedCoords.lat),
+                lng: Number(parsedCoords.lng),
+            };
+            coordinateSource = "verified";
+        }
+
+        const initialStatus = isDraft ? "draft" : "pending_review";
+        const actorName =
+            [req.user.firstName, req.user.lastName].filter(Boolean).join(" ").trim() ||
+            req.user.phone;
 
         const ad = await Ad.create({
             title: req.body.title,
-            price: req.body.price,
+            price: req.body.price !== undefined && req.body.price !== "" ? Number(req.body.price) : undefined,
             description: req.body.description,
             location: req.body.location,
 
             category: req.body.category,
+            subCategory: req.body.subCategory || "",
 
             brand: req.body.brand,
             condition: req.body.condition,
@@ -93,9 +176,10 @@ export const createAd = async (req, res) => {
 
             companyName: req.body.companyName,
             jobType: req.body.jobType,
-            salary: req.body.salary && req.body.salary !== ""
-                ? Number(req.body.salary)
-                : null,
+            salary:
+                req.body.salary && req.body.salary !== ""
+                    ? Number(req.body.salary)
+                    : null,
             whatsappNumber: req.body.whatsappNumber,
 
             propertyType: safeLower(req.body.propertyType),
@@ -107,199 +191,670 @@ export const createAd = async (req, res) => {
             shopSize: req.body.shopSize,
             parking: req.body.parking,
 
-            user: req.user.id,
-            contactNumber: req.user.phone,
+            businessName: req.body.businessName || req.body.companyName || "",
+            businessInfo,
+            customAttributes,
+            coordinates,
+            coordinateSource,
+
+            user: req.user._id || req.user.id,
+            contactNumber: req.body.contactNumber || req.user.phone,
 
             negotiable: req.body.negotiable === "true" || req.body.negotiable === true,
 
             images: imagePaths,
             image: imagePaths[0] || null,
 
-            status: "pending",
-            // between 5 mins and 120 mins
-
-            publishAt: new Date(Date.now() + randomDelay)
+            status: initialStatus,
+            moderationHistory: [
+                {
+                    action: isDraft ? "SAVED_DRAFT" : "SUBMITTED_FOR_REVIEW",
+                    fromStatus: "",
+                    toStatus: initialStatus,
+                    note: isDraft ? "Saved as draft by advertiser" : "Submitted for admin review",
+                    actorType: "USER",
+                    actorId: req.user._id || req.user.id,
+                    actorName,
+                },
+            ],
         });
+
+        await ActivityLog.create({
+            action: isDraft ? "AD_DRAFT_SAVED" : "AD_SUBMITTED",
+            actorType: "USER",
+            user: req.user._id || req.user.id,
+            ad: ad._id,
+            description: `${isDraft ? "Draft saved" : "New advertisement submitted for review"}: ${ad.title || ad.propertyType || ad._id}`,
+        }).catch(() => {});
+
+        if (!isDraft) {
+            await Notification.create({
+                user: req.user._id || req.user.id,
+                ad: ad._id,
+                type: "AD_SUBMITTED",
+                title: "Advertisement Received for Review",
+                message: `Your advertisement "${ad.title || ad.propertyType || "Listing"}" has been received and is pending review.`,
+            }).catch(() => {});
+
+            // Notify ALL active admins via SMS
+            await notifyAllActiveAdminsAdForReview(ad, { isResubmission: false });
+        }
 
         res.status(201).json({
-            message: "Your ad is under review. It will take 1–3 hours to approve.",
-            ad
+            message: isDraft
+                ? "Your advertisement has been saved as a draft."
+                : "Your ad is under review. It will take 1–3 hours to approve.",
+            ad,
         });
-
     } catch (error) {
-        console.error("CREATE AD ERROR:", error); // 🔥 ADD THIS
+        console.error("CREATE AD ERROR:", error);
         res.status(500).json({ message: error.message });
     }
 };
 
-// GET ALL ADS
+// GET ALL PUBLIC ADS (preserves plain-array response unless paginated=true)
 export const getAds = async (req, res) => {
     try {
-        const search = req.query.search || "";
-        const searchText = search.toLowerCase().trim();
+        const search = safeQueryStr(req.query.search);
+        const searchText = search.toLowerCase();
+        const category = safeQueryStr(req.query.category);
+        const subCategory = safeQueryStr(req.query.subCategory);
+        const location = safeQueryStr(req.query.location);
+        const minPrice = safeQueryStr(req.query.minPrice);
+        const maxPrice = safeQueryStr(req.query.maxPrice);
+        const sort = safeQueryStr(req.query.sort) || "newest";
+        const { page, limit, paginated } = req.query;
 
-        let filter = { status: "approved" };
+        const filter = { status: { $in: PUBLIC_AD_STATUSES } };
 
         if (searchText) {
+            const escaped = searchText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
             filter.$or = [
-                { title: { $regex: searchText, $options: "i" } },
-                { brand: { $regex: searchText, $options: "i" } },
-                { location: { $regex: searchText, $options: "i" } },
-
-                // 🔥 VEHICLE TYPE
-                { type: { $regex: `^${searchText}`, $options: "i" } },
-
-                // 🔥 PROPERTY TYPE
-                { propertyType: { $regex: `^${searchText}`, $options: "i" } },
+                { title: { $regex: escaped, $options: "i" } },
+                { description: { $regex: escaped, $options: "i" } },
+                { brand: { $regex: escaped, $options: "i" } },
+                { model: { $regex: escaped, $options: "i" } },
+                { location: { $regex: escaped, $options: "i" } },
+                { category: { $regex: escaped, $options: "i" } },
+                { subCategory: { $regex: escaped, $options: "i" } },
+                { type: { $regex: `^${escaped}`, $options: "i" } },
+                { propertyType: { $regex: `^${escaped}`, $options: "i" } },
+                { companyName: { $regex: escaped, $options: "i" } },
+                { businessName: { $regex: escaped, $options: "i" } },
             ];
         }
 
+        if (category) {
+            filter.category = { $regex: `^${String(category).trim()}$`, $options: "i" };
+        }
+
+        if (subCategory) {
+            const sc = String(subCategory).trim();
+            filter.$and = filter.$and || [];
+            filter.$and.push({
+                $or: [
+                    { subCategory: { $regex: `^${sc}$`, $options: "i" } },
+                    { propertyType: { $regex: `^${sc}$`, $options: "i" } },
+                    { type: { $regex: `^${sc}$`, $options: "i" } },
+                    { jobType: { $regex: `^${sc}$`, $options: "i" } },
+                    { petType: { $regex: `^${sc}$`, $options: "i" } },
+                ],
+            });
+        }
+
+        if (location) {
+            filter.location = { $regex: String(location).trim(), $options: "i" };
+        }
+
+        if (minPrice !== undefined && minPrice !== "" || maxPrice !== undefined && maxPrice !== "") {
+            filter.price = {};
+            if (minPrice !== undefined && minPrice !== "") {
+                filter.price.$gte = Number(minPrice);
+            }
+            if (maxPrice !== undefined && maxPrice !== "") {
+                filter.price.$lte = Number(maxPrice);
+            }
+        }
+
+        const sortMap = {
+            newest: { publishedAt: -1, createdAt: -1 },
+            oldest: { createdAt: 1 },
+            price_asc: { price: 1, createdAt: -1 },
+            price_desc: { price: -1, createdAt: -1 },
+            most_viewed: { views: -1, createdAt: -1 },
+        };
+        const sortOption = sortMap[sort] || sortMap.newest;
+
+        if (paginated === "true" || page !== undefined) {
+            const pageNum = Math.max(Number(page) || 1, 1);
+            const limitNum = Math.min(Math.max(Number(limit) || 12, 1), 60);
+            const skip = (pageNum - 1) * limitNum;
+
+            const [ads, total] = await Promise.all([
+                Ad.find(filter)
+                    .populate("user", "firstName lastName phone area accountType businessName")
+                    .sort(sortOption)
+                    .skip(skip)
+                    .limit(limitNum),
+                Ad.countDocuments(filter),
+            ]);
+
+            res.setHeader("Cache-Control", "no-store");
+            return res.json({
+                success: true,
+                ads,
+                data: ads,
+                total,
+                page: pageNum,
+                pages: Math.ceil(total / limitNum),
+                count: ads.length,
+            });
+        }
+
         const ads = await Ad.find(filter)
-            .populate("user", "firstName lastName phone");
+            .populate("user", "firstName lastName phone area accountType businessName")
+            .sort(sortOption);
 
+        res.setHeader("Cache-Control", "no-store");
         res.json(ads);
-
     } catch (error) {
         console.error("GET ADS ERROR:", error);
         res.status(500).json({ message: "Server error" });
     }
 };
 
+// GET LIVE VIEW COUNT FOR AN AD
+export const getAdViews = async (req, res) => {
+    try {
+        const ad = await Ad.findById(req.params.id).select("views status").lean();
+        if (!ad) {
+            return res.status(404).json({ success: false, message: "Ad not found" });
+        }
+        res.setHeader("Cache-Control", "no-store");
+        res.json({
+            success: true,
+            views: Number(ad.views || 0),
+        });
+    } catch (error) {
+        if (error.name === "CastError") {
+            return res.status(404).json({ success: false, message: "Invalid advertisement ID" });
+        }
+        res.status(500).json({ success: false, message: "Server error" });
+    }
+};
+
+// INCREMENT LIVE AD VIEW COUNT ATOMICALLY
+export const incrementAdView = async (req, res) => {
+    try {
+        const nextViews = await safeIncrementViews(req.params.id);
+        if (nextViews === null) {
+            const exists = await Ad.findById(req.params.id).select("views status").lean();
+            if (!exists) {
+                return res.status(404).json({ success: false, message: "Ad not found" });
+            }
+            res.setHeader("Cache-Control", "no-store");
+            return res.json({ success: true, views: Number(exists.views || 0) });
+        }
+        res.setHeader("Cache-Control", "no-store");
+        res.json({ success: true, views: nextViews });
+    } catch (error) {
+        if (error.name === "CastError") {
+            return res.status(404).json({ success: false, message: "Invalid advertisement ID" });
+        }
+        res.status(500).json({ success: false, message: "Server error" });
+    }
+};
+
 // GET SINGLE AD
 export const getAdById = async (req, res) => {
-    const ad = await Ad.findById(req.params.id)
-        .populate("user", "firstName lastName phone")
-    res.json(ad);
-};
-
-// DELETE AD
-export const deleteAd = async (req, res) => {
-    const ad = await Ad.findById(req.params.id);
-
-    if (!ad) return res.status(404).json({ message: "Ad not found" });
-
-    if (ad.user.toString() !== req.user.id.toString()) {
-        return res.status(401).json({ message: "Not authorized" });
-    }
-
-    await ad.deleteOne();
-    res.json({ message: "Ad deleted" });
-};
-
-export const getMyAds = async (req, res) => {
-    try {
-        const ads = await Ad.find({ user: req.user.id })
-            .populate("user", "firstName lastName");
-
-        res.json(ads); // ✅ MUST BE ARRAY
-
-    } catch (error) {
-        console.error("GET MY ADS ERROR:", error);
-
-        res.status(500).json({
-            message: "Server error"
-        });
-    }
-};
-
-export const updateAd = async (req, res) => {
     try {
         const ad = await Ad.findById(req.params.id)
-            .populate("user", "firstName lastName phone")
+            .populate("user", "firstName lastName phone area accountType businessName businessDescription profileImage createdAt");
 
         if (!ad) {
             return res.status(404).json({ message: "Ad not found" });
         }
 
-        if (ad.user._id.toString() !== req.user.id.toString()) {
+        const isAdmin = Boolean(req.admin);
+        const isOwner = Boolean(
+            req.user &&
+            ad.user &&
+            ad.user._id.toString() === (req.user._id || req.user.id).toString()
+        );
+
+        const isPublic = PUBLIC_AD_STATUSES.includes(ad.status);
+
+        if (!isAdmin && !isOwner && !isPublic) {
+            return res.status(404).json({ message: "Advertisement is not available publicly" });
+        }
+
+        // Increment view count for direct public GET visits without noTrack=true
+        if (isPublic && !isAdmin && req.query.noTrack !== "true") {
+            const updatedViews = await safeIncrementViews(ad._id);
+            if (updatedViews !== null) {
+                ad.views = updatedViews;
+            }
+        }
+
+        const [configuredAreas, categoryDoc, revisions] = await Promise.all([
+            LocationArea.find({ status: "ACTIVE" }).lean(),
+            Category.findOne({ slug: safeLower(ad.category) }).lean(),
+            isAdmin || isOwner
+                ? AdRevision.find({ ad: ad._id }).sort({ createdAt: -1 }).lean()
+                : Promise.resolve([]),
+        ]);
+
+        let resolvedCoordinates = null;
+        let coordinatePrecision = "none";
+
+        if (
+            ad.coordinates &&
+            Number.isFinite(ad.coordinates.lat) &&
+            Number.isFinite(ad.coordinates.lng)
+        ) {
+            resolvedCoordinates = {
+                lat: ad.coordinates.lat,
+                lng: ad.coordinates.lng,
+            };
+            coordinatePrecision = "verified";
+        } else if (ad.location) {
+            const areaCoord = findAreaCoordinate(ad.location, configuredAreas);
+            if (areaCoord) {
+                resolvedCoordinates = {
+                    lat: areaCoord.lat,
+                    lng: areaCoord.lng,
+                };
+                coordinatePrecision = "approximate_area";
+            }
+        }
+
+        const responseObj = ad.toObject();
+        responseObj.views = Number(responseObj.views || 0);
+        responseObj.resolvedCoordinates = resolvedCoordinates;
+        responseObj.coordinatePrecision = coordinatePrecision;
+        responseObj.categoryInfo = categoryDoc || null;
+        if (isAdmin || isOwner) {
+            responseObj.revisions = revisions;
+        } else {
+            delete responseObj.moderationNotes;
+        }
+
+        res.setHeader("Cache-Control", "no-store");
+        res.json(responseObj);
+    } catch (error) {
+        console.error("GET AD BY ID ERROR:", error);
+        if (error.name === "CastError") {
+            return res.status(404).json({ message: "Invalid advertisement ID" });
+        }
+        res.status(500).json({ message: "Server error" });
+    }
+};
+
+// GET RELATED ADS
+export const getRelatedAds = async (req, res) => {
+    try {
+        const current = await Ad.findById(req.params.id).select("category location user");
+        if (!current) {
+            return res.json([]);
+        }
+
+        const related = await Ad.find({
+            _id: { $ne: current._id },
+            status: { $in: PUBLIC_AD_STATUSES },
+            $or: [
+                { category: current.category },
+                ...(current.location ? [{ location: current.location }] : []),
+            ],
+        })
+            .populate("user", "firstName lastName phone")
+            .sort({ publishedAt: -1, createdAt: -1 })
+            .limit(8);
+
+        res.json(related);
+    } catch (error) {
+        console.error("GET RELATED ADS ERROR:", error);
+        res.status(500).json({ message: "Server error" });
+    }
+};
+
+// DELETE AD (Owner)
+export const deleteAd = async (req, res) => {
+    try {
+        const ad = await Ad.findById(req.params.id);
+
+        if (!ad) return res.status(404).json({ message: "Ad not found" });
+
+        const ownerId = String(ad.user?._id || ad.user || "");
+        const actorId = String(req.user?._id || req.user?.id || "");
+        if (ownerId !== actorId) {
             return res.status(401).json({ message: "Not authorized" });
         }
 
-        // 🔥 START FROM DB IMAGES
-        let images = Array.isArray(ad.images) ? [...ad.images] : [];
+        await ad.deleteOne();
 
-        // 🗑️ REMOVE selected images
-        // 🗑️ REMOVE selected images
-        if (req.body.removeImages) {
-            const removeList = Array.isArray(req.body.removeImages)
-                ? req.body.removeImages
-                : [req.body.removeImages];
+        await ActivityLog.create({
+            action: "AD_DELETED_BY_OWNER",
+            actorType: "USER",
+            user: req.user._id || req.user.id,
+            ad: ad._id,
+            description: `Advertisement deleted by owner: ${ad.title || ad._id}`,
+        }).catch(() => {});
 
-            images = images.filter(img =>
-                !removeList.some(removeImg =>
-                    removeImg.includes(img) || img.includes(removeImg)
-                )
-            );
-        }
-
-
-        // ➕ ADD new images
-        if (req.files?.length > 0) {
-            const newImages = req.files.map(file => file.path);
-            images = [...images, ...newImages];
-        }
-
-        // 🔥 UPDATE FIELDS
-        ad.title = req.body.title;
-        ad.price = req.body.price;
-        ad.condition = req.body.condition;
-        ad.type = req.body.type;
-        ad.brand = req.body.brand;
-        ad.model = req.body.model;
-        ad.year = req.body.year;
-        ad.mileage = req.body.mileage;
-        ad.engine = req.body.engine;
-        ad.description = req.body.description;
-        ad.location = req.body.location;
-        ad.warranty = req.body.warranty;
-        // 🔥 PETS
-        ad.petType = req.body.petType;
-        ad.gender = req.body.gender;
-        ad.breed = req.body.breed;
-        ad.age = req.body.age;
-        ad.healthCondition = req.body.healthCondition;
-        ad.vaccinated = req.body.vaccinated;
-        ad.trained = req.body.trained;
-
-
-        // 🔥 PROPERTY
-        ad.propertyType = req.body.propertyType;
-        ad.landSize = req.body.landSize;
-        ad.houseSize = req.body.houseSize;
-        ad.bedrooms = req.body.bedrooms;
-        ad.bathrooms = req.body.bathrooms;
-        ad.shopSize = req.body.shopSize;
-        ad.parking = req.body.parking;
-        ad.purpose = req.body.purpose;
-
-        ad.companyName = req.body.companyName;
-        ad.jobType = req.body.jobType;
-        ad.salary = req.body.salary && req.body.salary !== ""
-            ? Number(req.body.salary)
-            : null;
-        ad.whatsappNumber = req.body.whatsappNumber;
-
-        ad.images = images;
-        ad.image = images[0] || null; // 🔥 IMPORTANT
-
-        await ad.save();
-
-        res.json(ad);
-
+        res.json({ message: "Ad deleted" });
     } catch (error) {
         res.status(500).json({ message: error.message });
     }
 };
 
+// GET MY ADS
+export const getMyAds = async (req, res) => {
+    try {
+        const ads = await Ad.find({ user: req.user.id })
+            .populate("user", "firstName lastName phone")
+            .sort({ createdAt: -1 });
+
+        res.json(ads);
+    } catch (error) {
+        console.error("GET MY ADS ERROR:", error);
+        res.status(500).json({ message: "Server error" });
+    }
+};
+
+// UPDATE AD (Owner)
+export const updateAd = async (req, res) => {
+    try {
+        const ad = await Ad.findById(req.params.id)
+            .populate("user", "firstName lastName phone");
+
+        if (!ad) {
+            return res.status(404).json({ message: "Ad not found" });
+        }
+
+        const ownerId = String(ad.user?._id || ad.user || "");
+        const actorId = String(req.user?._id || req.user?.id || "");
+        if (ownerId !== actorId) {
+            return res.status(401).json({ message: "Not authorized" });
+        }
+
+        if (ad.status === "suspended") {
+            return res.status(403).json({
+                message: "Suspended advertisements cannot be modified directly. Please contact support.",
+            });
+        }
+
+        let images = Array.isArray(ad.images) ? [...ad.images] : [];
+
+        if (req.body.removeImages) {
+            const removeList = Array.isArray(req.body.removeImages)
+                ? req.body.removeImages
+                : [req.body.removeImages];
+
+            images = images.filter(
+                (img) =>
+                    !removeList.some(
+                        (removeImg) => removeImg.includes(img) || img.includes(removeImg)
+                    )
+            );
+        }
+
+        if (req.files?.length > 0) {
+            const newImages = await extractUploadedImages(req.files);
+            images = [...images, ...newImages];
+        }
+
+        const settings = await Setting.findOne({ key: "platform_settings" }).lean();
+        const wasPendingCorrectionOrDraft = ["draft", "correction_requested", "rejected"].includes(ad.status);
+        const explicitResubmit = req.body.submitForReview === "true" || req.body.submitForReview === true;
+
+        const proposedFields = {
+            title: req.body.title !== undefined ? req.body.title : ad.title,
+            price: req.body.price !== undefined && req.body.price !== "" ? Number(req.body.price) : ad.price,
+            condition: req.body.condition !== undefined ? req.body.condition : ad.condition,
+            type: req.body.type !== undefined ? req.body.type : ad.type,
+            brand: req.body.brand !== undefined ? req.body.brand : ad.brand,
+            model: req.body.model !== undefined ? req.body.model : ad.model,
+            year: req.body.year !== undefined ? req.body.year : ad.year,
+            mileage: req.body.mileage !== undefined ? req.body.mileage : ad.mileage,
+            engine: req.body.engine !== undefined ? req.body.engine : ad.engine,
+            description: req.body.description !== undefined ? req.body.description : ad.description,
+            location: req.body.location !== undefined ? req.body.location : ad.location,
+            warranty: req.body.warranty !== undefined ? req.body.warranty : ad.warranty,
+            petType: req.body.petType !== undefined ? req.body.petType : ad.petType,
+            gender: req.body.gender !== undefined ? req.body.gender : ad.gender,
+            breed: req.body.breed !== undefined ? req.body.breed : ad.breed,
+            age: req.body.age !== undefined ? req.body.age : ad.age,
+            healthCondition: req.body.healthCondition !== undefined ? req.body.healthCondition : ad.healthCondition,
+            vaccinated: req.body.vaccinated !== undefined ? req.body.vaccinated : ad.vaccinated,
+            trained: req.body.trained !== undefined ? req.body.trained : ad.trained,
+            propertyType: req.body.propertyType !== undefined ? req.body.propertyType : ad.propertyType,
+            landSize: req.body.landSize !== undefined ? req.body.landSize : ad.landSize,
+            houseSize: req.body.houseSize !== undefined ? req.body.houseSize : ad.houseSize,
+            bedrooms: req.body.bedrooms !== undefined ? req.body.bedrooms : ad.bedrooms,
+            bathrooms: req.body.bathrooms !== undefined ? req.body.bathrooms : ad.bathrooms,
+            shopSize: req.body.shopSize !== undefined ? req.body.shopSize : ad.shopSize,
+            parking: req.body.parking !== undefined ? req.body.parking : ad.parking,
+            purpose: req.body.purpose !== undefined ? req.body.purpose : ad.purpose,
+            companyName: req.body.companyName !== undefined ? req.body.companyName : ad.companyName,
+            jobType: req.body.jobType !== undefined ? req.body.jobType : ad.jobType,
+            salary:
+                req.body.salary !== undefined
+                    ? req.body.salary !== ""
+                        ? Number(req.body.salary)
+                        : null
+                    : ad.salary,
+            whatsappNumber: req.body.whatsappNumber !== undefined ? req.body.whatsappNumber : ad.whatsappNumber,
+            subCategory: req.body.subCategory !== undefined ? req.body.subCategory : ad.subCategory,
+            businessName: req.body.businessName !== undefined ? req.body.businessName : ad.businessName,
+            customAttributes:
+                req.body.customAttributes !== undefined
+                    ? parseJsonMaybe(req.body.customAttributes, ad.customAttributes)
+                    : ad.customAttributes,
+            images,
+            image: images[0] || null,
+        };
+
+        if (req.body.negotiable !== undefined) {
+            proposedFields.negotiable =
+                req.body.negotiable === "true" || req.body.negotiable === true;
+        }
+
+        if (req.body.coordinates !== undefined) {
+            const parsedCoords = parseJsonMaybe(req.body.coordinates, null);
+            if (parsedCoords && Number.isFinite(Number(parsedCoords.lat)) && Number.isFinite(Number(parsedCoords.lng))) {
+                proposedFields.coordinates = { lat: Number(parsedCoords.lat), lng: Number(parsedCoords.lng) };
+                proposedFields.coordinateSource = "verified";
+            }
+        }
+
+        const actorName =
+            [req.user.firstName, req.user.lastName].filter(Boolean).join(" ").trim() ||
+            req.user.phone;
+
+        // If platform requires admin re-approval on live ad edits
+        if (
+            settings?.requireApprovalForEdits &&
+            PUBLIC_AD_STATUSES.includes(ad.status) &&
+            !explicitResubmit
+        ) {
+            await AdRevision.create({
+                ad: ad._id,
+                submittedBy: req.user._id || req.user.id,
+                previousData: {
+                    title: ad.title,
+                    price: ad.price,
+                    description: ad.description,
+                    location: ad.location,
+                    images: ad.images,
+                    customAttributes: ad.customAttributes,
+                },
+                proposedData: proposedFields,
+                status: "PENDING",
+            });
+
+            const previousStatus = ad.status;
+            ad.status = "edit_pending";
+            ad.moderationHistory.push({
+                action: "EDIT_SUBMITTED",
+                fromStatus: previousStatus,
+                toStatus: "edit_pending",
+                note: "Advertiser submitted edits for review",
+                actorType: "USER",
+                actorId: req.user._id || req.user.id,
+                actorName,
+            });
+            await ad.save();
+
+            await notifyAllActiveAdminsAdForReview(ad, { isResubmission: true });
+            return res.json(ad);
+        }
+
+        const previousStatus = ad.status;
+        Object.assign(ad, proposedFields);
+
+        let movedToReview = false;
+        if (wasPendingCorrectionOrDraft || explicitResubmit) {
+            if (req.body.isDraft === "true" || req.body.isDraft === true) {
+                ad.status = "draft";
+            } else {
+                ad.status = "pending_review";
+                movedToReview = true;
+            }
+        }
+
+        ad.moderationHistory.push({
+            action: movedToReview ? "RESUBMITTED_FOR_REVIEW" : "EDITED",
+            fromStatus: previousStatus,
+            toStatus: ad.status,
+            note: movedToReview ? "Updated and resubmitted for review" : "Advertisement updated by owner",
+            actorType: "USER",
+            actorId: req.user._id || req.user.id,
+            actorName,
+        });
+
+        await ad.save();
+
+        if (movedToReview) {
+            await notifyAllActiveAdminsAdForReview(ad, { isResubmission: true });
+        }
+
+        res.json(ad);
+    } catch (error) {
+        console.error("UPDATE AD ERROR:", error);
+        res.status(500).json({ message: error.message });
+    }
+};
+
+// SUBMIT DRAFT / CORRECTION AD FOR REVIEW
+export const submitAdForReview = async (req, res) => {
+    try {
+        const ad = await Ad.findById(req.params.id);
+        if (!ad) {
+            return res.status(404).json({ success: false, message: "Ad not found" });
+        }
+        const ownerId = String(ad.user?._id || ad.user || "");
+        const actorId = String(req.user?._id || req.user?.id || "");
+        if (ownerId !== actorId) {
+            return res.status(403).json({ success: false, message: "Not authorized" });
+        }
+
+        if (ad.status === "suspended") {
+            return res.status(403).json({
+                success: false,
+                message: "Suspended advertisements cannot be resubmitted directly. Please contact support.",
+            });
+        }
+        if (["published", "approved"].includes(ad.status)) {
+            return res.status(400).json({
+                success: false,
+                message: "Advertisement is already approved or published",
+            });
+        }
+
+        const fromStatus = ad.status;
+        ad.status = "pending_review";
+        ad.moderationHistory.push({
+            action: "SUBMITTED_FOR_REVIEW",
+            fromStatus,
+            toStatus: "pending_review",
+            note: "Submitted by advertiser for moderation review",
+            actorType: "USER",
+            actorId: req.user._id || req.user.id,
+            actorName: [req.user.firstName, req.user.lastName].filter(Boolean).join(" ").trim() || req.user.phone,
+        });
+        await ad.save();
+
+        await Notification.create({
+            user: req.user._id || req.user.id,
+            ad: ad._id,
+            type: "AD_SUBMITTED",
+            title: "Submitted for Review",
+            message: `Your advertisement "${ad.title || "Listing"}" is now pending admin review.`,
+        }).catch(() => {});
+
+        await notifyAllActiveAdminsAdForReview(ad, { isResubmission: fromStatus !== "draft" });
+
+        res.json({ success: true, message: "Advertisement submitted for review", ad });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+// GET ADS BY USER
 export const getAdsByUser = async (req, res) => {
     try {
         const ads = await Ad.find({
             user: req.params.userId,
-            status: "approved" // only public ads
-        });
+            status: { $in: PUBLIC_AD_STATUSES },
+        })
+            .populate("user", "firstName lastName phone area accountType businessName")
+            .sort({ createdAt: -1 });
 
         res.json(ads);
     } catch (error) {
         res.status(500).json({ message: error.message });
+    }
+};
+
+// REPORT ADVERTISEMENT
+export const reportAd = async (req, res) => {
+    try {
+        const ad = await Ad.findById(req.params.id);
+        if (!ad) {
+            return res.status(404).json({ success: false, message: "Advertisement not found" });
+        }
+
+        const { reason, details, reporterName, reporterPhone } = req.body;
+        if (!reason || !String(reason).trim()) {
+            return res.status(400).json({ success: false, message: "Report reason is required" });
+        }
+
+        const report = await Report.create({
+            ad: ad._id,
+            reporterUser: req.user ? req.user._id || req.user.id : null,
+            reporterName:
+                reporterName?.trim() ||
+                (req.user ? `${req.user.firstName || ""} ${req.user.lastName || ""}`.trim() : "") ||
+                "Visitor",
+            reporterPhone: reporterPhone?.trim() || req.user?.phone || "",
+            reason: String(reason).trim(),
+            details: details ? String(details).trim() : "",
+            status: "OPEN",
+        });
+
+        await ActivityLog.create({
+            action: "AD_REPORTED",
+            actorType: req.user ? "USER" : "SYSTEM",
+            user: req.user ? req.user._id || req.user.id : null,
+            ad: ad._id,
+            description: `Advertisement reported for "${report.reason}": ${ad.title || ad._id}`,
+        }).catch(() => {});
+
+        res.status(201).json({
+            success: true,
+            message: "Thank you. Your report has been submitted to our moderation team.",
+            report,
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
     }
 };

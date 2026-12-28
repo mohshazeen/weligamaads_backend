@@ -1,34 +1,76 @@
 import cron from "node-cron";
+import mongoose from "mongoose";
 import Ad from "../models/Ad.js";
+import Setting from "../models/Setting.js";
+import Notification from "../models/Notification.js";
 
 const startAutoPublishAds = () => {
     cron.schedule("*/1 * * * *", async () => {
         try {
+            if (mongoose.connection.readyState !== 1) return;
             const now = new Date();
+            const settings = await Setting.findOne({ key: "platform_settings" }).lean();
 
-            console.log("⏱ Checking at:", now.toLocaleTimeString());
+            // 1. Transition scheduled 'approved' ads whose publishAt <= now to 'published'
+            if (!settings || settings.autoPublishApprovedAds !== false) {
+                const approvedDue = await Ad.find({
+                    status: "approved",
+                    publishAt: { $lte: now },
+                }).select("_id title user");
 
-            // 🔍 debug pending ads
-            const pendingAds = await Ad.find({ status: "pending" });
-            console.log("🟡 Pending ads count:", pendingAds.length);
+                if (approvedDue.length > 0) {
+                    const ids = approvedDue.map((a) => a._id);
+                    await Ad.updateMany(
+                        { _id: { $in: ids } },
+                        {
+                            $set: { status: "published", publishedAt: now },
+                            $push: {
+                                moderationHistory: {
+                                    action: "AUTO_PUBLISHED",
+                                    fromStatus: "approved",
+                                    toStatus: "published",
+                                    note: "Scheduled publish window reached",
+                                    actorType: "SYSTEM",
+                                    actorName: "Scheduler",
+                                    createdAt: now,
+                                },
+                            },
+                        }
+                    );
 
-            // ✅ use publishAt (IMPORTANT)
-            const result = await Ad.updateMany(
-                {
-                    status: "pending",
-                    publishAt: { $lte: now }
-                },
-                {
-                    $set: { status: "approved" }
+                    const notifications = approvedDue
+                        .filter((a) => a.user)
+                        .map((a) => ({
+                            user: a.user,
+                            ad: a._id,
+                            type: "AD_PUBLISHED",
+                            title: "Advertisement Published",
+                            message: `Your advertisement "${a.title || "Listing"}" is now live on WeligamaAds.`,
+                        }));
+
+                    if (notifications.length > 0) {
+                        await Notification.insertMany(notifications).catch(() => {});
+                    }
                 }
-            );
-
-            if (result.modifiedCount > 0) {
-                console.log(`✅ ${result.modifiedCount} ads auto-approved`);
             }
 
+            // 2. Optional legacy behavior only if explicitly enabled in settings/env
+            if (settings?.autoApproveLegacyPending === true || process.env.ENABLE_LEGACY_AUTO_APPROVE === "true") {
+                const result = await Ad.updateMany(
+                    {
+                        status: "pending",
+                        publishAt: { $lte: now },
+                    },
+                    {
+                        $set: { status: "approved", publishedAt: now },
+                    }
+                );
+                if (result.modifiedCount > 0) {
+                    console.log(`[SCHEDULER] ${result.modifiedCount} legacy pending ads auto-approved`);
+                }
+            }
         } catch (error) {
-            console.error("❌ Auto publish error:", error.message);
+            console.error("[SCHEDULER] Auto publish error:", error.message);
         }
     });
 };

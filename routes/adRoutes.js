@@ -3,28 +3,36 @@ import {
     createAd,
     getAds,
     getAdById,
+    getAdViews,
+    incrementAdView,
+    getRelatedAds,
     deleteAd,
     getMyAds,
     updateAd,
-    getAdsByUser
+    submitAdForReview,
+    getAdsByUser,
+    reportAd,
 } from "../controllers/adController.js";
-import { protect } from "../middleware/authMiddleware.js";
-
-// ✅ Cloudinary upload middleware
+import { protect, optionalProtect } from "../middleware/authMiddleware.js";
 import upload from "../middleware/upload.js";
+import { createRateLimiter } from "../middleware/rateLimiter.js";
+
+const reportLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 20, keyPrefix: "ad_report" });
 
 const router = express.Router();
 
-// ✅ Routes
 router.get("/", getAds);
 router.get("/my-ads", protect, getMyAds);
-router.get("/:id", getAdById);
 router.get("/user/:userId", getAdsByUser);
+router.get("/:id/related", getRelatedAds);
+router.get("/:id/views", getAdViews);
+router.post("/:id/view", incrementAdView);
+router.get("/:id", optionalProtect, getAdById);
 
-// 🔥 Upload images (Cloudinary)
 router.post("/", protect, upload.array("images", 5), createAd);
 router.put("/:id", protect, upload.array("images", 5), updateAd);
-
+router.patch("/:id/submit", protect, submitAdForReview);
+router.post("/:id/report", reportLimiter, optionalProtect, reportAd);
 router.delete("/:id", protect, deleteAd);
 
 export default router;
