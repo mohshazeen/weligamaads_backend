@@ -27,6 +27,11 @@ app.use((req, res, next) => {
     res.setHeader("X-Frame-Options", "SAMEORIGIN");
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
     res.setHeader("Permissions-Policy", "geolocation=(self), camera=(), microphone=()");
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+    res.setHeader("X-Permitted-Cross-Domain-Policies", "none");
+    if (!req.path.startsWith("/share/")) {
+        res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+    }
     if (process.env.NODE_ENV === "production") {
         res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
     }
@@ -74,24 +79,23 @@ if (process.env.CLIENT_URL) {
 const isAllowedVercelPreview = (origin) =>
     /^https:\/\/weligamaads(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(origin);
 
-app.use(
-    cors({
-        origin: function (origin, callback) {
-            if (!origin) return callback(null, true);
-            if (allowedOrigins.includes(origin) || isAllowedVercelPreview(origin)) {
-                return callback(null, true);
-            }
-            if (process.env.NODE_ENV !== "production") {
-                return callback(null, true);
-            }
-            console.log("[CORS] Blocked origin:", origin);
-            callback(new Error("Not allowed by CORS"));
-        },
-        credentials: true,
-    })
-);
+const corsOptions = {
+    origin: function (origin, callback) {
+        if (!origin) return callback(null, true);
+        if (allowedOrigins.includes(origin) || isAllowedVercelPreview(origin)) {
+            return callback(null, true);
+        }
+        if (process.env.NODE_ENV !== "production") {
+            return callback(null, true);
+        }
+        console.log("[CORS] Blocked origin:", origin);
+        callback(new Error("Not allowed by CORS"));
+    },
+    credentials: true,
+};
 
-app.options("*", cors());
+app.use(cors(corsOptions));
+app.options("*", cors(corsOptions));
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 
@@ -152,9 +156,9 @@ app.use((err, req, res, next) => {
     }
     const status = err.statusCode || (Number.isInteger(err.http_code) ? err.http_code : 500);
     const message =
-        status >= 500 && process.env.NODE_ENV === "production"
+        status >= 500
             ? "Internal server error"
-            : err.message || "Internal server error";
+            : err.message || "Request rejected";
     res.status(status).json({
         success: false,
         message,

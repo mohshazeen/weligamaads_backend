@@ -16,8 +16,9 @@ const storage = new CloudinaryStorage({
 });
 
 const imageFileFilter = (req, file, cb) => {
-    const allowed = ["image/jpeg", "image/png", "image/webp", "image/jpg"];
-    if (allowed.includes(file.mimetype)) {
+    const allowedMime = ["image/jpeg", "image/png", "image/webp", "image/jpg"];
+    const hasSafeExt = /\.(jpe?g|png|webp)$/i.test(String(file.originalname || ""));
+    if (allowedMime.includes(file.mimetype) && hasSafeExt) {
         cb(null, true);
     } else {
         cb(new Error("Only JPG, PNG and WebP images are allowed."));

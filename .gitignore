@@ -1,0 +1,16 @@
+# Environment & Secrets (NEVER commit real credentials)
+.env
+.env.*
+!.env.example
+
+# Dependencies & Build Artifacts
+node_modules/
+dist/
+coverage/
+*.log
+npm-debug.log*
+
+# Runtime Local Uploads & OS Files
+uploads/
+.DS_Store
+Thumbs.db
