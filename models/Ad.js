@@ -72,10 +72,20 @@ const adSchema = new mongoose.Schema(
         title: String,
         price: Number,
         category: String,
+        categoryId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Category",
+            default: null,
+            index: true,
+        },
         subCategory: {
             type: String,
             trim: true,
             default: "",
+        },
+        subCategoryId: {
+            type: mongoose.Schema.Types.ObjectId,
+            default: null,
         },
 
         description: String,
@@ -245,6 +255,9 @@ const adSchema = new mongoose.Schema(
 
 adSchema.index({ status: 1, createdAt: -1 });
 adSchema.index({ category: 1, status: 1, createdAt: -1 });
+adSchema.index({ category: 1, subCategory: 1, status: 1, createdAt: -1 });
+adSchema.index({ categoryId: 1, status: 1, createdAt: -1 });
+adSchema.index({ subCategory: 1, status: 1 });
 adSchema.index({ location: 1, status: 1 });
 adSchema.index({ user: 1, status: 1, createdAt: -1 });
 adSchema.index({ views: -1 });

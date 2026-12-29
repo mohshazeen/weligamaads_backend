@@ -1,4 +1,5 @@
 import fs from "fs";
+import mongoose from "mongoose";
 import Ad from "../models/Ad.js";
 import AdRevision from "../models/AdRevision.js";
 import Category from "../models/Category.js";
@@ -10,6 +11,13 @@ import Setting from "../models/Setting.js";
 import cloudinary from "../config/cloudinary.js";
 import { notifyAllActiveAdminsAdForReview } from "../utils/smsService.js";
 import { findAreaCoordinate } from "../config/weligamaAreas.js";
+import {
+    escapeRegex,
+    resolveCategoryAndSubCategory,
+    buildCategoryFilterClause,
+    buildSubCategoryFilterClause,
+    buildCategoryLookupQuery,
+} from "../utils/categoryHelper.js";
 
 export const PUBLIC_AD_STATUSES = ["approved", "published", "edit_pending"];
 
@@ -93,17 +101,43 @@ export const createAd = async (req, res) => {
         const imagePaths = await extractUploadedImages(req.files);
 
         if (Array.isArray(req.body.category)) {
-            req.body.category = req.body.category[0];
+            req.body.category = req.body.category[req.body.category.length - 1];
+        }
+        if (Array.isArray(req.body.subCategory)) {
+            req.body.subCategory = req.body.subCategory[req.body.subCategory.length - 1];
         }
 
         const categoryVal = String(req.body.category || "").trim();
+        const categoryIdVal = String(req.body.categoryId || "").trim();
         const locationVal = String(req.body.location || "").trim();
         const titleOrTypeVal = String(req.body.title || req.body.propertyType || "").trim();
 
-        if (!categoryVal || !locationVal || !titleOrTypeVal) {
+        if ((!categoryVal && !categoryIdVal) || !locationVal || !titleOrTypeVal) {
             return res.status(400).json({
                 message: "Category, location, and listing title are required",
             });
+        }
+
+        let resolvedCategory = categoryVal;
+        let resolvedCategoryId = null;
+        let resolvedSubCategory = String(req.body.subCategory || "").trim();
+        let resolvedSubCategoryId = null;
+
+        if (mongoose.connection.readyState === 1) {
+            const catResolution = await resolveCategoryAndSubCategory({
+                category: categoryVal,
+                categoryId: categoryIdVal,
+                subCategory: resolvedSubCategory,
+                subCategoryId: req.body.subCategoryId,
+                requireActive: true,
+            });
+            if (catResolution.error) {
+                return res.status(catResolution.statusCode || 400).json({ message: catResolution.error });
+            }
+            resolvedCategory = catResolution.categorySlug;
+            resolvedCategoryId = catResolution.categoryDoc._id;
+            resolvedSubCategory = catResolution.subCategoryName;
+            resolvedSubCategoryId = catResolution.subCategoryDoc?._id || null;
         }
 
         if (req.body.price !== undefined && req.body.price !== "") {
@@ -153,8 +187,10 @@ export const createAd = async (req, res) => {
             description: req.body.description,
             location: req.body.location,
 
-            category: req.body.category,
-            subCategory: req.body.subCategory || "",
+            category: resolvedCategory,
+            categoryId: resolvedCategoryId,
+            subCategory: resolvedSubCategory,
+            subCategoryId: resolvedSubCategoryId,
 
             brand: req.body.brand,
             condition: req.body.condition,
@@ -268,8 +304,8 @@ export const getAds = async (req, res) => {
         const filter = { status: { $in: PUBLIC_AD_STATUSES } };
 
         if (searchText) {
-            const escaped = searchText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            filter.$or = [
+            const escaped = escapeRegex(searchText);
+            const searchOr = [
                 { title: { $regex: escaped, $options: "i" } },
                 { description: { $regex: escaped, $options: "i" } },
                 { brand: { $regex: escaped, $options: "i" } },
@@ -282,28 +318,49 @@ export const getAds = async (req, res) => {
                 { companyName: { $regex: escaped, $options: "i" } },
                 { businessName: { $regex: escaped, $options: "i" } },
             ];
+
+            if (mongoose.connection.readyState === 1) {
+                const matchedCategories = await Category.find({
+                    status: "ACTIVE",
+                    $or: [
+                        { name: { $regex: escaped, $options: "i" } },
+                        { "subCategories.name": { $regex: escaped, $options: "i" } },
+                    ],
+                })
+                    .select("_id slug")
+                    .lean();
+
+                if (matchedCategories.length > 0) {
+                    searchOr.push(
+                        { categoryId: { $in: matchedCategories.map((c) => c._id) } },
+                        { category: { $in: matchedCategories.map((c) => c.slug) } }
+                    );
+                }
+            }
+
+            filter.$or = searchOr;
         }
 
+        let resolvedFilterCategoryDoc = null;
         if (category) {
-            filter.category = { $regex: `^${String(category).trim()}$`, $options: "i" };
+            const { clause, categoryDoc } = await buildCategoryFilterClause(category);
+            resolvedFilterCategoryDoc = categoryDoc;
+            if (clause) {
+                filter.$and = filter.$and || [];
+                filter.$and.push(clause);
+            }
         }
 
         if (subCategory) {
-            const sc = String(subCategory).trim();
-            filter.$and = filter.$and || [];
-            filter.$and.push({
-                $or: [
-                    { subCategory: { $regex: `^${sc}$`, $options: "i" } },
-                    { propertyType: { $regex: `^${sc}$`, $options: "i" } },
-                    { type: { $regex: `^${sc}$`, $options: "i" } },
-                    { jobType: { $regex: `^${sc}$`, $options: "i" } },
-                    { petType: { $regex: `^${sc}$`, $options: "i" } },
-                ],
-            });
+            const subClause = buildSubCategoryFilterClause(subCategory, resolvedFilterCategoryDoc);
+            if (subClause) {
+                filter.$and = filter.$and || [];
+                filter.$and.push(subClause);
+            }
         }
 
         if (location) {
-            filter.location = { $regex: String(location).trim(), $options: "i" };
+            filter.location = { $regex: escapeRegex(String(location).trim()), $options: "i" };
         }
 
         if (minPrice !== undefined && minPrice !== "" || maxPrice !== undefined && maxPrice !== "") {
@@ -436,9 +493,14 @@ export const getAdById = async (req, res) => {
             }
         }
 
+        const categoryLookup = buildCategoryLookupQuery({
+            category: ad.category,
+            categoryId: ad.categoryId,
+        });
+
         const [configuredAreas, categoryDoc, revisions] = await Promise.all([
             LocationArea.find({ status: "ACTIVE" }).lean(),
-            Category.findOne({ slug: safeLower(ad.category) }).lean(),
+            categoryLookup ? Category.findOne(categoryLookup).lean() : Promise.resolve(null),
             isAdmin || isOwner
                 ? AdRevision.find({ ad: ad._id }).sort({ createdAt: -1 }).lean()
                 : Promise.resolve([]),
@@ -493,18 +555,26 @@ export const getAdById = async (req, res) => {
 // GET RELATED ADS
 export const getRelatedAds = async (req, res) => {
     try {
-        const current = await Ad.findById(req.params.id).select("category location user");
+        const current = await Ad.findById(req.params.id).select("category categoryId subCategory location user");
         if (!current) {
             return res.json([]);
+        }
+
+        const catOr = [];
+        if (current.categoryId) {
+            catOr.push({ categoryId: current.categoryId });
+        }
+        if (current.category) {
+            catOr.push({ category: { $regex: `^${escapeRegex(current.category)}$`, $options: "i" } });
+        }
+        if (current.location) {
+            catOr.push({ location: current.location });
         }
 
         const related = await Ad.find({
             _id: { $ne: current._id },
             status: { $in: PUBLIC_AD_STATUSES },
-            $or: [
-                { category: current.category },
-                ...(current.location ? [{ location: current.location }] : []),
-            ],
+            ...(catOr.length > 0 ? { $or: catOr } : {}),
         })
             .populate("user", "firstName lastName phone")
             .sort({ publishedAt: -1, createdAt: -1 })
@@ -606,9 +676,68 @@ export const updateAd = async (req, res) => {
         const wasPendingCorrectionOrDraft = ["draft", "correction_requested", "rejected"].includes(ad.status);
         const explicitResubmit = req.body.submitForReview === "true" || req.body.submitForReview === true;
 
+        if (Array.isArray(req.body.category)) {
+            req.body.category = req.body.category[req.body.category.length - 1];
+        }
+        if (Array.isArray(req.body.subCategory)) {
+            req.body.subCategory = req.body.subCategory[req.body.subCategory.length - 1];
+        }
+
+        const hasCatChangeInput =
+            req.body.category !== undefined ||
+            req.body.categoryId !== undefined ||
+            req.body.subCategory !== undefined ||
+            req.body.subCategoryId !== undefined;
+
+        const requestedCatStr = req.body.category !== undefined ? String(req.body.category).trim() : undefined;
+        const requestedCatIdStr = req.body.categoryId !== undefined ? String(req.body.categoryId).trim() : undefined;
+        const categoryChanged = Boolean(
+            (requestedCatStr !== undefined && requestedCatStr.toLowerCase() !== String(ad.category || "").toLowerCase()) ||
+            (requestedCatIdStr && String(ad.categoryId || "") !== requestedCatIdStr)
+        );
+
+        let nextCategory = requestedCatStr !== undefined ? requestedCatStr : ad.category;
+        let nextCategoryId =
+            requestedCatIdStr !== undefined
+                ? requestedCatIdStr || null
+                : categoryChanged || requestedCatStr !== undefined
+                    ? null
+                    : ad.categoryId || null;
+        let nextSubCategory =
+            req.body.subCategory !== undefined
+                ? String(req.body.subCategory).trim()
+                : categoryChanged
+                    ? ""
+                    : ad.subCategory || "";
+        let nextSubCategoryId =
+            req.body.subCategoryId !== undefined
+                ? String(req.body.subCategoryId).trim() || null
+                : categoryChanged || req.body.subCategory !== undefined
+                    ? null
+                    : ad.subCategoryId || null;
+
+        if (mongoose.connection.readyState === 1 && hasCatChangeInput) {
+            const catResolution = await resolveCategoryAndSubCategory({
+                category: nextCategory,
+                categoryId: nextCategoryId,
+                subCategory: nextSubCategory,
+                subCategoryId: nextSubCategoryId,
+                requireActive: categoryChanged,
+            });
+            if (catResolution.error) {
+                return res.status(catResolution.statusCode || 400).json({ message: catResolution.error });
+            }
+            nextCategory = catResolution.categorySlug;
+            nextCategoryId = catResolution.categoryDoc._id;
+            nextSubCategory = catResolution.subCategoryName;
+            nextSubCategoryId = catResolution.subCategoryDoc?._id || null;
+        }
+
         const proposedFields = {
             title: req.body.title !== undefined ? req.body.title : ad.title,
             price: req.body.price !== undefined && req.body.price !== "" ? Number(req.body.price) : ad.price,
+            category: nextCategory,
+            categoryId: nextCategoryId,
             condition: req.body.condition !== undefined ? req.body.condition : ad.condition,
             type: req.body.type !== undefined ? req.body.type : ad.type,
             brand: req.body.brand !== undefined ? req.body.brand : ad.brand,
@@ -643,7 +772,8 @@ export const updateAd = async (req, res) => {
                         : null
                     : ad.salary,
             whatsappNumber: req.body.whatsappNumber !== undefined ? req.body.whatsappNumber : ad.whatsappNumber,
-            subCategory: req.body.subCategory !== undefined ? req.body.subCategory : ad.subCategory,
+            subCategory: nextSubCategory,
+            subCategoryId: nextSubCategoryId,
             businessName: req.body.businessName !== undefined ? req.body.businessName : ad.businessName,
             customAttributes:
                 req.body.customAttributes !== undefined
@@ -682,6 +812,10 @@ export const updateAd = async (req, res) => {
                 previousData: {
                     title: ad.title,
                     price: ad.price,
+                    category: ad.category,
+                    categoryId: ad.categoryId,
+                    subCategory: ad.subCategory,
+                    subCategoryId: ad.subCategoryId,
                     description: ad.description,
                     location: ad.location,
                     images: ad.images,

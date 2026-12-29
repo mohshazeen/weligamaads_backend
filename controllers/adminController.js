@@ -25,6 +25,12 @@ import {
     PERMISSIONS,
 } from "../config/permissions.js";
 import { normalizeMobile, sendNotifySMS } from "../utils/smsService.js";
+import {
+    escapeRegex,
+    resolveCategoryAndSubCategory,
+    buildCategoryFilterClause,
+    buildSubCategoryFilterClause,
+} from "../utils/categoryHelper.js";
 
 const generateAdminToken = (admin) => {
     return jwt.sign(
@@ -922,8 +928,8 @@ export const deleteUser = async (req, res) => {
 // ADVERTISEMENT MODERATION
 // ========================================
 
-const buildAdminAdFilter = (query) => {
-    const { status, category, location, search } = query;
+const buildAdminAdFilter = async (query) => {
+    const { status, category, subCategory, location, search } = query;
     const filter = {};
 
     if (status) {
@@ -938,21 +944,36 @@ const buildAdminAdFilter = (query) => {
         }
     }
 
+    let resolvedCategoryDoc = null;
     if (category) {
-        filter.category = { $regex: `^${String(category).trim()}$`, $options: "i" };
+        const { clause, categoryDoc } = await buildCategoryFilterClause(category);
+        resolvedCategoryDoc = categoryDoc;
+        if (clause) {
+            filter.$and = filter.$and || [];
+            filter.$and.push(clause);
+        }
+    }
+
+    if (subCategory) {
+        const subClause = buildSubCategoryFilterClause(subCategory, resolvedCategoryDoc);
+        if (subClause) {
+            filter.$and = filter.$and || [];
+            filter.$and.push(subClause);
+        }
     }
 
     if (location) {
-        filter.location = { $regex: String(location).trim(), $options: "i" };
+        filter.location = { $regex: escapeRegex(String(location).trim()), $options: "i" };
     }
 
     if (search) {
-        const regex = new RegExp(search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+        const regex = new RegExp(escapeRegex(search.trim()), "i");
         filter.$or = [
             { title: regex },
             { description: regex },
             { location: regex },
             { category: regex },
+            { subCategory: regex },
             { brand: regex },
             { model: regex },
             { companyName: regex },
@@ -966,7 +987,7 @@ const buildAdminAdFilter = (query) => {
 export const getAds = async (req, res) => {
     try {
         const { sort = "newest", page = 1, limit = 20 } = req.query;
-        const filter = buildAdminAdFilter(req.query);
+        const filter = await buildAdminAdFilter(req.query);
 
         const sortMap = {
             newest: { createdAt: -1 },
@@ -1081,6 +1102,22 @@ export const createAdminAd = async (req, res) => {
                 payload[field] = req.body[field];
             }
         }
+        if (mongoose.connection.readyState === 1 && (payload.category || req.body.categoryId)) {
+            const catResolution = await resolveCategoryAndSubCategory({
+                category: payload.category,
+                categoryId: req.body.categoryId,
+                subCategory: payload.subCategory,
+                subCategoryId: req.body.subCategoryId,
+                requireActive: true,
+            });
+            if (catResolution.error) {
+                return res.status(catResolution.statusCode || 400).json({ success: false, message: catResolution.error });
+            }
+            payload.category = catResolution.categorySlug;
+            payload.categoryId = catResolution.categoryDoc._id;
+            payload.subCategory = catResolution.subCategoryName;
+            payload.subCategoryId = catResolution.subCategoryDoc?._id || null;
+        }
         if (req.body.negotiable !== undefined) {
             payload.negotiable = req.body.negotiable === "true" || req.body.negotiable === true;
         }
@@ -1148,11 +1185,51 @@ export const updateAdminAd = async (req, res) => {
             "parking", "purpose", "businessName", "negotiable",
         ];
 
+        const prevCategory = ad.category;
+        const prevCategoryId = ad.categoryId;
+
         editableFields.forEach((field) => {
             if (req.body[field] !== undefined) {
                 ad[field] = req.body[field];
             }
         });
+
+        const hasCategoryUpdate =
+            req.body.category !== undefined ||
+            req.body.categoryId !== undefined ||
+            req.body.subCategory !== undefined ||
+            req.body.subCategoryId !== undefined;
+
+        if (mongoose.connection.readyState === 1 && hasCategoryUpdate) {
+            const catChanged =
+                (req.body.category !== undefined && String(req.body.category).trim().toLowerCase() !== String(prevCategory || "").toLowerCase()) ||
+                (req.body.categoryId !== undefined && String(req.body.categoryId || "") !== String(prevCategoryId || ""));
+
+            const catResolution = await resolveCategoryAndSubCategory({
+                category: req.body.category !== undefined ? req.body.category : ad.category,
+                categoryId:
+                    req.body.categoryId !== undefined
+                        ? req.body.categoryId
+                        : catChanged || req.body.category !== undefined
+                            ? undefined
+                            : ad.categoryId,
+                subCategory: req.body.subCategory !== undefined ? req.body.subCategory : (catChanged ? "" : ad.subCategory),
+                subCategoryId:
+                    req.body.subCategoryId !== undefined
+                        ? req.body.subCategoryId
+                        : catChanged || req.body.subCategory !== undefined
+                            ? undefined
+                            : ad.subCategoryId,
+                requireActive: catChanged,
+            });
+            if (catResolution.error) {
+                return res.status(catResolution.statusCode || 400).json({ success: false, message: catResolution.error });
+            }
+            ad.category = catResolution.categorySlug;
+            ad.categoryId = catResolution.categoryDoc._id;
+            ad.subCategory = catResolution.subCategoryName;
+            ad.subCategoryId = catResolution.subCategoryDoc?._id || null;
+        }
 
         if (req.body.customAttributes !== undefined) {
             if (typeof req.body.customAttributes === "string") {
@@ -1765,7 +1842,7 @@ export const getReports = async (req, res) => {
         const filter = status ? { status } : {};
 
         const reports = await Report.find(filter)
-            .populate("ad", "title category location price status images")
+            .populate("ad", "title category subCategory location price status images")
             .populate("reporterUser", "firstName lastName phone")
             .populate("resolvedBy", "name email")
             .sort({ createdAt: -1 })

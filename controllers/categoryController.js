@@ -1,15 +1,60 @@
+import mongoose from "mongoose";
 import Category from "../models/Category.js";
 import CategoryAttribute from "../models/CategoryAttribute.js";
 import Ad from "../models/Ad.js";
 import ActivityLog from "../models/ActivityLog.js";
 import { PUBLIC_AD_STATUSES } from "./adController.js";
+import {
+    toSlug,
+    escapeRegex,
+    aggregateCategoryCounts,
+    resolveCategoryAndSubCategory,
+} from "../utils/categoryHelper.js";
 
-const toSlug = (val) =>
-    String(val || "")
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "");
+export { toSlug, escapeRegex, resolveCategoryAndSubCategory };
+
+const parseSubCategoriesInput = (subCategories) => {
+    let parsedSubs = subCategories;
+    if (typeof subCategories === "string") {
+        parsedSubs = subCategories.trim() ? JSON.parse(subCategories) : [];
+    }
+    if (!Array.isArray(parsedSubs)) return [];
+
+    const seenSlugs = new Set();
+    const normalized = [];
+
+    parsedSubs.forEach((sub, idx) => {
+        const rawName = typeof sub === "string" ? sub : sub?.name;
+        const cleanName = String(rawName || "").trim();
+        if (!cleanName) return;
+
+        const baseSlug = toSlug(typeof sub === "object" ? sub.slug || cleanName : cleanName) || `sub-${idx + 1}`;
+        let uniqueSlug = baseSlug;
+        let suffix = 2;
+        while (seenSlugs.has(uniqueSlug)) {
+            uniqueSlug = `${baseSlug}-${suffix}`;
+            suffix += 1;
+        }
+        seenSlugs.add(uniqueSlug);
+
+        const entry = {
+            name: cleanName,
+            slug: uniqueSlug,
+            status: typeof sub === "object" && sub.status === "INACTIVE" ? "INACTIVE" : "ACTIVE",
+            sortOrder: typeof sub === "object" && Number.isFinite(Number(sub.sortOrder))
+                ? Number(sub.sortOrder)
+                : idx + 1,
+        };
+
+        if (typeof sub === "object" && sub._id && mongoose.Types.ObjectId.isValid(String(sub._id))) {
+            entry._id = sub._id;
+        }
+
+        normalized.push(entry);
+    });
+
+    return normalized;
+};
 
 export const getPublicCategories = async (req, res) => {
     try {
@@ -19,18 +64,30 @@ export const getPublicCategories = async (req, res) => {
 
         const adCounts = await Ad.aggregate([
             { $match: { status: { $in: PUBLIC_AD_STATUSES } } },
-            { $group: { _id: { $toLower: "$category" }, count: { $sum: 1 } } },
+            {
+                $group: {
+                    _id: {
+                        cat: { $toLower: { $ifNull: ["$category", ""] } },
+                        categoryId: "$categoryId",
+                    },
+                    count: { $sum: 1 },
+                },
+            },
         ]);
 
-        const countMap = {};
-        adCounts.forEach((c) => {
-            if (c._id) countMap[c._id] = c.count;
-        });
+        const countById = aggregateCategoryCounts(adCounts, categories);
 
-        const enriched = categories.map((cat) => ({
-            ...cat,
-            adCount: countMap[cat.slug] || 0,
-        }));
+        const enriched = categories.map((cat) => {
+            const activeSubs = (cat.subCategories || [])
+                .filter((s) => s.status !== "INACTIVE")
+                .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) || String(a.name).localeCompare(String(b.name)));
+
+            return {
+                ...cat,
+                subCategories: activeSubs,
+                adCount: countById[String(cat._id)] || 0,
+            };
+        });
 
         res.json({
             success: true,
@@ -44,31 +101,56 @@ export const getPublicCategories = async (req, res) => {
 
 export const getAdminCategories = async (req, res) => {
     try {
+        const search = String(req.query.search || "").trim().toLowerCase();
+
         const [categories, totalCounts, publicCounts] = await Promise.all([
             Category.find().sort({ sortOrder: 1, name: 1 }).lean(),
             Ad.aggregate([
-                { $group: { _id: { $toLower: "$category" }, count: { $sum: 1 } } },
+                {
+                    $group: {
+                        _id: {
+                            cat: { $toLower: { $ifNull: ["$category", ""] } },
+                            categoryId: "$categoryId",
+                        },
+                        count: { $sum: 1 },
+                    },
+                },
             ]),
             Ad.aggregate([
                 { $match: { status: { $in: PUBLIC_AD_STATUSES } } },
-                { $group: { _id: { $toLower: "$category" }, count: { $sum: 1 } } },
+                {
+                    $group: {
+                        _id: {
+                            cat: { $toLower: { $ifNull: ["$category", ""] } },
+                            categoryId: "$categoryId",
+                        },
+                        count: { $sum: 1 },
+                    },
+                },
             ]),
         ]);
 
-        const totalMap = {};
-        totalCounts.forEach((c) => {
-            if (c._id) totalMap[c._id] = c.count;
-        });
-        const publicMap = {};
-        publicCounts.forEach((c) => {
-            if (c._id) publicMap[c._id] = c.count;
-        });
+        const totalMap = aggregateCategoryCounts(totalCounts, categories);
+        const publicMap = aggregateCategoryCounts(publicCounts, categories);
 
-        const enriched = categories.map((cat) => ({
+        let enriched = categories.map((cat) => ({
             ...cat,
-            adCount: totalMap[cat.slug] || 0,
-            publicAdCount: publicMap[cat.slug] || 0,
+            subCategories: [...(cat.subCategories || [])].sort(
+                (a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) || String(a.name).localeCompare(String(b.name))
+            ),
+            adCount: totalMap[String(cat._id)] || 0,
+            publicAdCount: publicMap[String(cat._id)] || 0,
         }));
+
+        if (search) {
+            enriched = enriched.filter(
+                (cat) =>
+                    cat.name.toLowerCase().includes(search) ||
+                    cat.slug.toLowerCase().includes(search) ||
+                    String(cat.description || "").toLowerCase().includes(search) ||
+                    (cat.subCategories || []).some((s) => String(s.name || "").toLowerCase().includes(search))
+            );
+        }
 
         res.json({
             success: true,
@@ -89,23 +171,27 @@ export const createCategory = async (req, res) => {
 
         const formattedName = String(name).trim();
         const formattedSlug = toSlug(slug || formattedName);
+        if (!formattedSlug) {
+            return res.status(400).json({ success: false, message: "Valid category name or slug is required" });
+        }
 
         const exists = await Category.findOne({
-            $or: [{ name: formattedName }, { slug: formattedSlug }],
+            $or: [
+                { name: { $regex: `^${escapeRegex(formattedName)}$`, $options: "i" } },
+                { slug: formattedSlug },
+            ],
         });
         if (exists) {
             return res.status(409).json({ success: false, message: "Category name or slug already exists" });
         }
 
-        let parsedSubs = [];
-        if (typeof subCategories === "string" && subCategories.trim()) {
+        let normalizedSubs = [];
+        if (subCategories !== undefined) {
             try {
-                parsedSubs = JSON.parse(subCategories);
+                normalizedSubs = parseSubCategoriesInput(subCategories);
             } catch {
                 return res.status(400).json({ success: false, message: "Invalid subCategories JSON" });
             }
-        } else if (Array.isArray(subCategories)) {
-            parsedSubs = subCategories;
         }
 
         const category = await Category.create({
@@ -116,16 +202,7 @@ export const createCategory = async (req, res) => {
             image: req.file?.path || image || "",
             status: status === "INACTIVE" ? "INACTIVE" : "ACTIVE",
             sortOrder: Number(sortOrder) || 0,
-            subCategories: parsedSubs.map((sub, idx) =>
-                typeof sub === "string"
-                    ? { name: sub.trim(), slug: toSlug(sub), status: "ACTIVE", sortOrder: idx + 1 }
-                    : {
-                          name: sub.name?.trim(),
-                          slug: toSlug(sub.slug || sub.name),
-                          status: sub.status || "ACTIVE",
-                          sortOrder: Number(sub.sortOrder) || idx + 1,
-                      }
-            ),
+            subCategories: normalizedSubs,
         });
 
         await ActivityLog.create({
@@ -138,6 +215,9 @@ export const createCategory = async (req, res) => {
 
         res.status(201).json({ success: true, message: "Category created successfully", category });
     } catch (error) {
+        if (error.code === 11000) {
+            return res.status(409).json({ success: false, message: "Category name or slug already exists" });
+        }
         res.status(500).json({ success: false, message: error.message || "Failed to create category" });
     }
 };
@@ -149,14 +229,35 @@ export const updateCategory = async (req, res) => {
             return res.status(404).json({ success: false, message: "Category not found" });
         }
 
-        const { name, slug, description, icon, image, subCategories, status, sortOrder } = req.body;
+        const { name, slug, description, icon, image, removeImage, subCategories, status, sortOrder } = req.body;
 
-        if (name !== undefined) category.name = String(name).trim();
-        if (slug !== undefined && String(slug).trim()) category.slug = toSlug(slug);
+        const nextName = name !== undefined ? String(name).trim() : category.name;
+        if (!nextName) {
+            return res.status(400).json({ success: false, message: "Category name cannot be empty" });
+        }
+        const nextSlug = slug !== undefined && String(slug).trim() ? toSlug(slug) : category.slug;
+
+        if (name !== undefined || (slug !== undefined && String(slug).trim())) {
+            const duplicate = await Category.findOne({
+                _id: { $ne: category._id },
+                $or: [
+                    { name: { $regex: `^${escapeRegex(nextName)}$`, $options: "i" } },
+                    { slug: nextSlug },
+                ],
+            });
+            if (duplicate) {
+                return res.status(409).json({ success: false, message: "Another category already uses this name or slug" });
+            }
+        }
+
+        category.name = nextName;
+        category.slug = nextSlug;
         if (description !== undefined) category.description = String(description).trim();
         if (icon !== undefined) category.icon = String(icon).trim();
         if (req.file?.path) {
             category.image = req.file.path;
+        } else if (removeImage === true || removeImage === "true") {
+            category.image = "";
         } else if (image !== undefined) {
             category.image = image;
         }
@@ -166,26 +267,10 @@ export const updateCategory = async (req, res) => {
         if (sortOrder !== undefined) category.sortOrder = Number(sortOrder) || 0;
 
         if (subCategories !== undefined) {
-            let parsedSubs = subCategories;
-            if (typeof subCategories === "string") {
-                try {
-                    parsedSubs = subCategories.trim() ? JSON.parse(subCategories) : [];
-                } catch {
-                    return res.status(400).json({ success: false, message: "Invalid subCategories JSON" });
-                }
-            }
-            if (Array.isArray(parsedSubs)) {
-                category.subCategories = parsedSubs.map((sub, idx) =>
-                    typeof sub === "string"
-                        ? { name: sub.trim(), slug: toSlug(sub), status: "ACTIVE", sortOrder: idx + 1 }
-                        : {
-                              ...(sub._id ? { _id: sub._id } : {}),
-                              name: sub.name?.trim(),
-                              slug: toSlug(sub.slug || sub.name),
-                              status: sub.status || "ACTIVE",
-                              sortOrder: Number(sub.sortOrder) || idx + 1,
-                          }
-                );
+            try {
+                category.subCategories = parseSubCategoriesInput(subCategories);
+            } catch {
+                return res.status(400).json({ success: false, message: "Invalid subCategories JSON" });
             }
         }
 
@@ -201,6 +286,9 @@ export const updateCategory = async (req, res) => {
 
         res.json({ success: true, message: "Category updated successfully", category });
     } catch (error) {
+        if (error.code === 11000) {
+            return res.status(409).json({ success: false, message: "Category name or slug already exists" });
+        }
         res.status(500).json({ success: false, message: error.message || "Failed to update category" });
     }
 };
@@ -212,20 +300,49 @@ export const deleteCategory = async (req, res) => {
             return res.status(404).json({ success: false, message: "Category not found" });
         }
 
-        category.status = "INACTIVE";
-        await category.save();
+        if (req.query.mode === "deactivate") {
+            category.status = "INACTIVE";
+            await category.save();
+
+            await ActivityLog.create({
+                action: "CATEGORY_DEACTIVATED",
+                actorType: "ADMIN",
+                admin: req.admin?._id || null,
+                description: `Category deactivated: ${category.name}`,
+                metadata: { categoryId: category._id },
+            }).catch(() => {});
+
+            return res.json({ success: true, message: "Category deactivated successfully", category });
+        }
+
+        const adCount = await Ad.countDocuments({
+            $or: [
+                { categoryId: category._id },
+                { category: { $regex: `^${escapeRegex(category.slug)}$`, $options: "i" } },
+                { category: { $regex: `^${escapeRegex(category.name)}$`, $options: "i" } },
+            ],
+        });
+
+        if (adCount > 0) {
+            return res.status(409).json({
+                success: false,
+                message: `Cannot delete "${category.name}" because ${adCount} advertisement(s) use this category. Deactivate it instead.`,
+            });
+        }
+
+        await Category.deleteOne({ _id: category._id });
 
         await ActivityLog.create({
-            action: "CATEGORY_DEACTIVATED",
+            action: "CATEGORY_DELETED",
             actorType: "ADMIN",
             admin: req.admin?._id || null,
-            description: `Category deactivated: ${category.name}`,
-            metadata: { categoryId: category._id },
+            description: `Category deleted: ${category.name}`,
+            metadata: { categoryId: category._id, slug: category.slug },
         }).catch(() => {});
 
-        res.json({ success: true, message: "Category deactivated successfully" });
+        res.json({ success: true, deleted: true, message: "Category deleted successfully" });
     } catch (error) {
-        res.status(500).json({ success: false, message: "Failed to deactivate category" });
+        res.status(500).json({ success: false, message: "Failed to delete category" });
     }
 };
 

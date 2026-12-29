@@ -77,5 +77,6 @@ const categorySchema = new mongoose.Schema(
 );
 
 categorySchema.index({ status: 1, sortOrder: 1 });
+categorySchema.index({ "subCategories.slug": 1 });
 
 export default mongoose.model("Category", categorySchema);

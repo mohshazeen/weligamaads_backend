@@ -5,123 +5,99 @@ import LocationArea from "../models/LocationArea.js";
 import Setting from "../models/Setting.js";
 import { EXISTING_WELIGAMA_AREAS } from "../config/weligamaAreas.js";
 import { ALL_PERMISSIONS } from "../config/permissions.js";
+import {
+    DEFAULT_CATEGORIES,
+    EXISTING_DEFAULT_CATEGORIES,
+    EXPANDED_CATEGORIES,
+} from "../config/defaultCategories.js";
 
-const DEFAULT_CATEGORIES = [
-    {
-        name: "Vehicles",
-        slug: "vehicle",
-        icon: "car",
-        description: "Cars, bikes, three-wheelers, vans, surf boards and more in Weligama.",
-        sortOrder: 1,
-        subCategories: [
-            { name: "Car", slug: "car", sortOrder: 1 },
-            { name: "Bike", slug: "bike", sortOrder: 2 },
-            { name: "Three Wheeler", slug: "three-wheeler", sortOrder: 3 },
-            { name: "Van", slug: "van", sortOrder: 4 },
-            { name: "Lorry", slug: "lorry", sortOrder: 5 },
-            { name: "Bus", slug: "bus", sortOrder: 6 },
-            { name: "Truck", slug: "truck", sortOrder: 7 },
-            { name: "Tractor", slug: "tractor", sortOrder: 8 },
-            { name: "Jet Ski", slug: "jet-ski", sortOrder: 9 },
-            { name: "Surf Board", slug: "surf-board", sortOrder: 10 },
-            { name: "Other", slug: "other", sortOrder: 11 },
-        ],
-    },
-    {
-        name: "Property",
-        slug: "property",
-        icon: "home",
-        description: "Lands, houses, villas, and commercial shops for sale or rent.",
-        sortOrder: 2,
-        subCategories: [
-            { name: "House", slug: "house", sortOrder: 1 },
-            { name: "Land", slug: "land", sortOrder: 2 },
-            { name: "Shop", slug: "shop", sortOrder: 3 },
-        ],
-    },
-    {
-        name: "Electronics",
-        slug: "electronics",
-        icon: "device",
-        description: "Mobile phones, laptops, TVs, appliances and electronic devices.",
-        sortOrder: 3,
-        subCategories: [
-            { name: "Mobile Phones", slug: "mobile-phones", sortOrder: 1 },
-            { name: "Computers & Laptops", slug: "computers-laptops", sortOrder: 2 },
-            { name: "TV & Audio", slug: "tv-audio", sortOrder: 3 },
-            { name: "Home Appliances", slug: "home-appliances", sortOrder: 4 },
-            { name: "Accessories", slug: "accessories", sortOrder: 5 },
-        ],
-    },
-    {
-        name: "Jobs",
-        slug: "jobs",
-        icon: "briefcase",
-        description: "Local hospitality, tourism, office, retail, and skilled job opportunities.",
-        sortOrder: 4,
-        subCategories: [
-            { name: "Full-time", slug: "full-time", sortOrder: 1 },
-            { name: "Part-time", slug: "part-time", sortOrder: 2 },
-            { name: "Contract", slug: "contract", sortOrder: 3 },
-            { name: "Internship", slug: "internship", sortOrder: 4 },
-        ],
-    },
-    {
-        name: "Pets",
-        slug: "pets",
-        icon: "paw",
-        description: "Dogs, cats, birds, ornamental fish and pet care.",
-        sortOrder: 5,
-        subCategories: [
-            { name: "Dog", slug: "dog", sortOrder: 1 },
-            { name: "Cat", slug: "cat", sortOrder: 2 },
-            { name: "Bird", slug: "bird", sortOrder: 3 },
-            { name: "Fish", slug: "fish", sortOrder: 4 },
-            { name: "Other", slug: "other", sortOrder: 5 },
-        ],
-    },
-    {
-        name: "Clothes",
-        slug: "clothes",
-        icon: "shirt",
-        description: "Fashion, surfwear, everyday clothing and accessories.",
-        sortOrder: 6,
-        subCategories: [
-            { name: "Men", slug: "men", sortOrder: 1 },
-            { name: "Women", slug: "women", sortOrder: 2 },
-            { name: "Kids", slug: "kids", sortOrder: 3 },
-            { name: "Accessories", slug: "accessories", sortOrder: 4 },
-        ],
-    },
-    {
-        name: "Other",
-        slug: "other",
-        icon: "box",
-        description: "Furniture, local services, businesses and general items.",
-        sortOrder: 7,
-        subCategories: [
-            { name: "General", slug: "general", sortOrder: 1 },
-            { name: "Local Services", slug: "local-services", sortOrder: 2 },
-            { name: "Business Directory", slug: "business-directory", sortOrder: 3 },
-        ],
-    },
+const VALID_ICON_KEYS = [
+    "car",
+    "home",
+    "device",
+    "briefcase",
+    "paw",
+    "shirt",
+    "box",
+    "tag",
+    "sofa",
+    "sparkles",
+    "wrench",
+    "backpack",
+    "globe",
+    "shopping-basket",
 ];
+
+const escapeRegex = (val) => String(val || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Idempotently ensures default and expanded WeligamaAds categories exist
+ * without duplicating or overwriting existing categories or admin customizations.
+ */
+export const ensureSeededCategories = async ({ syncExpandedSubCategories = false } = {}) => {
+    const existingSlugs = new Set(EXISTING_DEFAULT_CATEGORIES.map((c) => c.slug));
+    const report = {
+        created: [],
+        preserved: [],
+        updatedSubCategories: [],
+    };
+
+    for (const def of DEFAULT_CATEGORIES) {
+        const existing = await Category.findOne({
+            $or: [
+                { slug: def.slug },
+                { name: { $regex: `^${escapeRegex(def.name)}$`, $options: "i" } },
+            ],
+        });
+
+        if (!existing) {
+            await Category.create(def);
+            report.created.push(def.name);
+            continue;
+        }
+
+        report.preserved.push(existing.name);
+
+        // Upgrade legacy emoji/invalid icons on existing default categories only
+        if (existingSlugs.has(existing.slug) && !VALID_ICON_KEYS.includes(existing.icon)) {
+            existing.icon = def.icon;
+            await existing.save();
+        }
+
+        // For newly expanded categories, optionally ensure any missing default subcategories exist
+        if (syncExpandedSubCategories && EXPANDED_CATEGORIES.some((e) => e.slug === def.slug)) {
+            const existingSubSlugs = new Set(
+                (existing.subCategories || []).map((s) => String(s.slug || "").toLowerCase())
+            );
+            const existingSubNames = new Set(
+                (existing.subCategories || []).map((s) => String(s.name || "").trim().toLowerCase())
+            );
+            const missingSubs = (def.subCategories || []).filter(
+                (sub) =>
+                    !existingSubSlugs.has(sub.slug.toLowerCase()) &&
+                    !existingSubNames.has(sub.name.toLowerCase())
+            );
+
+            if (missingSubs.length > 0) {
+                existing.subCategories.push(...missingSubs);
+                await existing.save();
+                report.updatedSubCategories.push({
+                    category: existing.name,
+                    added: missingSubs.map((s) => s.name),
+                });
+            }
+        }
+    }
+
+    return report;
+};
 
 export const ensureSeededData = async () => {
     try {
-        // 1. Seed existing 7 categories if collection is empty
-        const catCount = await Category.countDocuments();
-        if (catCount === 0) {
-            await Category.insertMany(DEFAULT_CATEGORIES);
-            console.log("[SEED] Seeded default WeligamaAds categories");
-        } else {
-            // Upgrade any previously seeded raw emoji icons to clean icon keys
-            for (const def of DEFAULT_CATEGORIES) {
-                await Category.updateOne(
-                    { slug: def.slug, icon: { $nin: ["car", "home", "device", "briefcase", "paw", "shirt", "box", "tag"] } },
-                    { $set: { icon: def.icon } }
-                ).catch(() => {});
-            }
+        // 1. Seed default & expanded categories idempotently without disturbing existing records
+        const catReport = await ensureSeededCategories({ syncExpandedSubCategories: false });
+        if (catReport.created.length > 0) {
+            console.log(`[SEED] Added ${catReport.created.length} WeligamaAds categories:`, catReport.created.join(", "));
         }
 
         // 2. Seed existing 26 Weligama areas if LocationArea collection is empty
