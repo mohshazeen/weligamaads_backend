@@ -173,6 +173,33 @@ describe("Expanded Categories & Subcategories System", () => {
         });
         assert.match(inactiveSub.error, /currently inactive/i);
 
+        const customOk = await resolveCategoryAndSubCategory({
+            category: "home-appliances-furniture",
+            subCategory: "  Gaming   Desk  ",
+            isCustomSubCategory: true,
+            requireActive: true,
+        });
+        assert.equal(customOk.error, undefined);
+        assert.equal(customOk.subCategoryName, "Gaming Desk");
+        assert.equal(customOk.subCategoryDoc, null);
+        assert.equal(customOk.isCustomSubCategory, true);
+
+        const customTooLong = await resolveCategoryAndSubCategory({
+            category: "home-appliances-furniture",
+            subCategory: "A".repeat(81),
+            isCustomSubCategory: true,
+            requireActive: true,
+        });
+        assert.match(customTooLong.error, /80 characters or less/i);
+
+        const customInactiveMatch = await resolveCategoryAndSubCategory({
+            category: "home-appliances-furniture",
+            subCategory: "Fans",
+            isCustomSubCategory: true,
+            requireActive: true,
+        });
+        assert.match(customInactiveMatch.error, /currently inactive/i);
+
         const subFilter = buildSubCategoryFilterClause("sofas-sofa-sets", homeCat);
         assert.ok(subFilter.$or.some((c) => c.subCategoryId));
         assert.ok(subFilter.$or.some((c) => c.subCategory?.$regex?.includes("Sofas")));

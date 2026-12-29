@@ -46,7 +46,7 @@ const startAutoPublishAds = () => {
                             ad: a._id,
                             type: "AD_PUBLISHED",
                             title: "Advertisement Published",
-                            message: `Your advertisement "${a.title || "Listing"}" is now live on WeligamaAds.`,
+                            message: `Your advertisement "${a.title || "Listing"}" is now live on WeligamaAds.lk`,
                         }));
 
                     if (notifications.length > 0) {

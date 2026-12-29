@@ -134,6 +134,7 @@ export const createAd = async (req, res) => {
                 categoryId: categoryIdVal,
                 subCategory: resolvedSubCategory,
                 subCategoryId: req.body.subCategoryId,
+                isCustomSubCategory: parseBooleanFlag(req.body.isCustomSubCategory),
                 requireActive: true,
             });
             if (catResolution.error) {
@@ -725,11 +726,18 @@ export const updateAd = async (req, res) => {
                     : ad.subCategoryId || null;
 
         if (mongoose.connection.readyState === 1 && hasCatChangeInput) {
+            const isCustomSub =
+                parseBooleanFlag(req.body.isCustomSubCategory) ||
+                (!categoryChanged &&
+                    req.body.subCategory === undefined &&
+                    Boolean(ad.subCategory) &&
+                    !ad.subCategoryId);
             const catResolution = await resolveCategoryAndSubCategory({
                 category: nextCategory,
                 categoryId: nextCategoryId,
                 subCategory: nextSubCategory,
                 subCategoryId: nextSubCategoryId,
+                isCustomSubCategory: isCustomSub,
                 requireActive: categoryChanged,
             });
             if (catResolution.error) {

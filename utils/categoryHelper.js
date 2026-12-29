@@ -211,6 +211,7 @@ export const resolveCategoryAndSubCategory = async ({
     categoryId,
     subCategory,
     subCategoryId,
+    isCustomSubCategory = false,
     requireActive = true,
 } = {}) => {
     const query = buildCategoryLookupQuery({ category, categoryId });
@@ -253,6 +254,31 @@ export const resolveCategoryAndSubCategory = async ({
     });
 
     if (!subMatch) {
+        const allowCustom = isCustomSubCategory === true || isCustomSubCategory === "true";
+        if (allowCustom && rawSub && !rawSubId) {
+            const cleanCustom = rawSub.replace(/\s+/g, " ").trim();
+            if (cleanCustom.length > 80) {
+                return {
+                    error: "Custom subcategory name must be 80 characters or less",
+                    statusCode: 400,
+                };
+            }
+            if (mongoose.Types.ObjectId.isValid(cleanCustom)) {
+                return {
+                    error: "Please enter a valid custom subcategory name",
+                    statusCode: 400,
+                };
+            }
+            return {
+                categoryDoc: catDoc,
+                categorySlug: catDoc.slug,
+                categoryName: catDoc.name,
+                subCategoryDoc: null,
+                subCategoryName: cleanCustom,
+                isCustomSubCategory: true,
+            };
+        }
+
         return {
             error: `Selected subcategory "${rawSub || rawSubId}" does not belong to category "${catDoc.name}"`,
             statusCode: 400,

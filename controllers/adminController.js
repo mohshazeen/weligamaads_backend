@@ -1108,6 +1108,7 @@ export const createAdminAd = async (req, res) => {
                 categoryId: req.body.categoryId,
                 subCategory: payload.subCategory,
                 subCategoryId: req.body.subCategoryId,
+                isCustomSubCategory: req.body.isCustomSubCategory === "true" || req.body.isCustomSubCategory === true,
                 requireActive: true,
             });
             if (catResolution.error) {
@@ -1210,6 +1211,14 @@ export const updateAdminAd = async (req, res) => {
                 (req.body.category !== undefined && String(req.body.category).trim().toLowerCase() !== String(prevCategory || "").toLowerCase()) ||
                 (req.body.categoryId !== undefined && String(req.body.categoryId || "") !== String(prevCategoryId || ""));
 
+            const isCustomSub =
+                req.body.isCustomSubCategory === "true" ||
+                req.body.isCustomSubCategory === true ||
+                (!catChanged &&
+                    req.body.subCategory === undefined &&
+                    Boolean(ad.subCategory) &&
+                    !ad.subCategoryId);
+
             const catResolution = await resolveCategoryAndSubCategory({
                 category: req.body.category !== undefined ? req.body.category : ad.category,
                 categoryId:
@@ -1225,6 +1234,7 @@ export const updateAdminAd = async (req, res) => {
                         : catChanged || req.body.subCategory !== undefined
                             ? undefined
                             : ad.subCategoryId,
+                isCustomSubCategory: isCustomSub,
                 requireActive: catChanged,
             });
             if (catResolution.error) {
@@ -1351,7 +1361,7 @@ export const approveAd = async (req, res) => {
                 title: isFutureSchedule ? "Advertisement Approved" : "Advertisement Published",
                 message: isFutureSchedule
                     ? `Your ad "${ad.title || "Listing"}" was approved and scheduled to publish.`
-                    : `Great news! Your ad "${ad.title || "Listing"}" is now live on WeligamaAds.`,
+                    : `Great news! Your ad "${ad.title || "Listing"}" is now live on WeligamaAds.lk`,
             }).catch(() => {});
         }
 
@@ -1753,7 +1763,7 @@ export const bulkModerateAds = async (req, res) => {
                     type: "AD_PUBLISHED",
                     title: "Advertisement Published",
                     smsAction: "published",
-                    buildMessage: (ad) => `Great news! Your ad "${ad.title || "Listing"}" is now live on WeligamaAds.`,
+                    buildMessage: (ad) => `Great news! Your ad "${ad.title || "Listing"}" is now live on WeligamaAds.lk`,
                 },
                 reactivate: {
                     type: "AD_REACTIVATED",
