@@ -1121,6 +1121,11 @@ export const createAdminAd = async (req, res) => {
         if (req.body.negotiable !== undefined) {
             payload.negotiable = req.body.negotiable === "true" || req.body.negotiable === true;
         }
+        const isDigitalCreate =
+            String(payload.category || "").trim().toLowerCase() === "digital-products-online-services";
+        payload.instantDelivery =
+            isDigitalCreate &&
+            (req.body.instantDelivery === "true" || req.body.instantDelivery === true);
         if (req.body.salary !== undefined && req.body.salary !== "") {
             const sal = Number(req.body.salary);
             if (!Number.isFinite(sal) || sal < 0) {
@@ -1182,7 +1187,7 @@ export const updateAdminAd = async (req, res) => {
             "brand", "model", "year", "mileage", "engine", "condition", "type", "warranty",
             "contactNumber", "whatsappNumber", "companyName", "jobType", "salary",
             "propertyType", "landSize", "houseSize", "bedrooms", "bathrooms", "shopSize",
-            "parking", "purpose", "businessName", "negotiable",
+            "parking", "purpose", "businessName", "negotiable", "instantDelivery",
         ];
 
         const prevCategory = ad.category;
@@ -1229,6 +1234,15 @@ export const updateAdminAd = async (req, res) => {
             ad.categoryId = catResolution.categoryDoc._id;
             ad.subCategory = catResolution.subCategoryName;
             ad.subCategoryId = catResolution.subCategoryDoc?._id || null;
+        }
+
+        const isDigitalUpdated =
+            String(ad.category || "").trim().toLowerCase() === "digital-products-online-services";
+        if (!isDigitalUpdated) {
+            ad.instantDelivery = false;
+        } else if (req.body.instantDelivery !== undefined) {
+            ad.instantDelivery =
+                req.body.instantDelivery === "true" || req.body.instantDelivery === true;
         }
 
         if (req.body.customAttributes !== undefined) {

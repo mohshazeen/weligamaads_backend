@@ -48,6 +48,11 @@ const safeLower = (val) =>
 const safeQueryStr = (val) =>
     typeof val === "string" ? val.trim() : "";
 
+const isDigitalCategorySlug = (cat) =>
+    String(cat || "").trim().toLowerCase() === "digital-products-online-services";
+
+const parseBooleanFlag = (val) => val === "true" || val === true;
+
 const parseJsonMaybe = (val, fallback) => {
     if (val === undefined || val === null || val === "") return fallback;
     if (typeof val === "object") return val;
@@ -236,7 +241,10 @@ export const createAd = async (req, res) => {
             user: req.user._id || req.user.id,
             contactNumber: req.body.contactNumber || req.user.phone,
 
-            negotiable: req.body.negotiable === "true" || req.body.negotiable === true,
+            negotiable: parseBooleanFlag(req.body.negotiable),
+            instantDelivery:
+                isDigitalCategorySlug(resolvedCategory) &&
+                parseBooleanFlag(req.body.instantDelivery),
 
             images: imagePaths,
             image: imagePaths[0] || null,
@@ -784,8 +792,13 @@ export const updateAd = async (req, res) => {
         };
 
         if (req.body.negotiable !== undefined) {
-            proposedFields.negotiable =
-                req.body.negotiable === "true" || req.body.negotiable === true;
+            proposedFields.negotiable = parseBooleanFlag(req.body.negotiable);
+        }
+
+        if (!isDigitalCategorySlug(nextCategory)) {
+            proposedFields.instantDelivery = false;
+        } else if (req.body.instantDelivery !== undefined) {
+            proposedFields.instantDelivery = parseBooleanFlag(req.body.instantDelivery);
         }
 
         if (req.body.coordinates !== undefined) {
@@ -819,6 +832,8 @@ export const updateAd = async (req, res) => {
                     description: ad.description,
                     location: ad.location,
                     images: ad.images,
+                    negotiable: ad.negotiable,
+                    instantDelivery: ad.instantDelivery,
                     customAttributes: ad.customAttributes,
                 },
                 proposedData: proposedFields,

@@ -9,6 +9,8 @@ import {
     escapeRegex,
     aggregateCategoryCounts,
     resolveCategoryAndSubCategory,
+    sanitizeCategoryIcon,
+    sortCategoriesWithOtherLast,
 } from "../utils/categoryHelper.js";
 
 export { toSlug, escapeRegex, resolveCategoryAndSubCategory };
@@ -77,17 +79,20 @@ export const getPublicCategories = async (req, res) => {
 
         const countById = aggregateCategoryCounts(adCounts, categories);
 
-        const enriched = categories.map((cat) => {
-            const activeSubs = (cat.subCategories || [])
-                .filter((s) => s.status !== "INACTIVE")
-                .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) || String(a.name).localeCompare(String(b.name)));
+        const enriched = sortCategoriesWithOtherLast(
+            categories.map((cat) => {
+                const activeSubs = (cat.subCategories || [])
+                    .filter((s) => s.status !== "INACTIVE")
+                    .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) || String(a.name).localeCompare(String(b.name)));
 
-            return {
-                ...cat,
-                subCategories: activeSubs,
-                adCount: countById[String(cat._id)] || 0,
-            };
-        });
+                return {
+                    ...cat,
+                    icon: sanitizeCategoryIcon(cat.icon, cat.slug, cat.name),
+                    subCategories: activeSubs,
+                    adCount: countById[String(cat._id)] || 0,
+                };
+            })
+        );
 
         res.json({
             success: true,
@@ -133,14 +138,17 @@ export const getAdminCategories = async (req, res) => {
         const totalMap = aggregateCategoryCounts(totalCounts, categories);
         const publicMap = aggregateCategoryCounts(publicCounts, categories);
 
-        let enriched = categories.map((cat) => ({
-            ...cat,
-            subCategories: [...(cat.subCategories || [])].sort(
-                (a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) || String(a.name).localeCompare(String(b.name))
-            ),
-            adCount: totalMap[String(cat._id)] || 0,
-            publicAdCount: publicMap[String(cat._id)] || 0,
-        }));
+        let enriched = sortCategoriesWithOtherLast(
+            categories.map((cat) => ({
+                ...cat,
+                icon: sanitizeCategoryIcon(cat.icon, cat.slug, cat.name),
+                subCategories: [...(cat.subCategories || [])].sort(
+                    (a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) || String(a.name).localeCompare(String(b.name))
+                ),
+                adCount: totalMap[String(cat._id)] || 0,
+                publicAdCount: publicMap[String(cat._id)] || 0,
+            }))
+        );
 
         if (search) {
             enriched = enriched.filter(
@@ -198,7 +206,7 @@ export const createCategory = async (req, res) => {
             name: formattedName,
             slug: formattedSlug,
             description: description ? String(description).trim() : "",
-            icon: icon ? String(icon).trim() : "box",
+            icon: sanitizeCategoryIcon(icon, formattedSlug, formattedName),
             image: req.file?.path || image || "",
             status: status === "INACTIVE" ? "INACTIVE" : "ACTIVE",
             sortOrder: Number(sortOrder) || 0,
@@ -253,7 +261,7 @@ export const updateCategory = async (req, res) => {
         category.name = nextName;
         category.slug = nextSlug;
         if (description !== undefined) category.description = String(description).trim();
-        if (icon !== undefined) category.icon = String(icon).trim();
+        if (icon !== undefined) category.icon = sanitizeCategoryIcon(icon, nextSlug, nextName);
         if (req.file?.path) {
             category.image = req.file.path;
         } else if (removeImage === true || removeImage === "true") {

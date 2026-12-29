@@ -166,6 +166,10 @@ const adSchema = new mongoose.Schema(
             type: Boolean,
             default: false,
         },
+        instantDelivery: {
+            type: Boolean,
+            default: false,
+        },
 
         // METRICS
         views: {

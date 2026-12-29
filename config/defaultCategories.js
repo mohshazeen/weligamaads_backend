@@ -90,7 +90,7 @@ export const EXISTING_DEFAULT_CATEGORIES = [
         slug: "other",
         icon: "box",
         description: "Furniture, local services, businesses and general items.",
-        sortOrder: 7,
+        sortOrder: 13,
         subCategories: [
             { name: "General", slug: "general", sortOrder: 1 },
             { name: "Local Services", slug: "local-services", sortOrder: 2 },
@@ -105,7 +105,7 @@ export const EXPANDED_CATEGORIES = [
         slug: "home-appliances-furniture",
         icon: "sofa",
         description: "Sofas, beds, wardrobes, tables, washing machines, refrigerators, kitchen appliances and home furnishings.",
-        sortOrder: 8,
+        sortOrder: 7,
         subCategories: [
             { name: "Sofas & Sofa Sets", slug: "sofas-sofa-sets", sortOrder: 1 },
             { name: "Beds & Mattresses", slug: "beds-mattresses", sortOrder: 2 },
@@ -128,9 +128,9 @@ export const EXPANDED_CATEGORIES = [
     {
         name: "Cosmetics & Beauty",
         slug: "cosmetics-beauty",
-        icon: "sparkles",
+        icon: "beauty",
         description: "Skincare, face creams, makeup, perfumes, hair care, grooming products and beauty accessories.",
-        sortOrder: 9,
+        sortOrder: 8,
         subCategories: [
             { name: "Skincare", slug: "skincare", sortOrder: 1 },
             { name: "Face Creams", slug: "face-creams", sortOrder: 2 },
@@ -151,7 +151,7 @@ export const EXPANDED_CATEGORIES = [
         slug: "vehicle-parts-modifications",
         icon: "wrench",
         description: "Car, motorcycle and three-wheeler spare parts, tyres, batteries, audio systems, lights and modifications.",
-        sortOrder: 10,
+        sortOrder: 9,
         subCategories: [
             { name: "Car Spare Parts", slug: "car-spare-parts", sortOrder: 1 },
             { name: "Motorcycle Spare Parts", slug: "motorcycle-spare-parts", sortOrder: 2 },
@@ -175,7 +175,7 @@ export const EXPANDED_CATEGORIES = [
         slug: "school-bags-accessories",
         icon: "backpack",
         description: "School bags, backpacks, laptop bags, travel bags, lunch bags, pencil cases and kids' bags.",
-        sortOrder: 11,
+        sortOrder: 10,
         subCategories: [
             { name: "School Bags", slug: "school-bags", sortOrder: 1 },
             { name: "Backpacks", slug: "backpacks", sortOrder: 2 },
@@ -193,7 +193,7 @@ export const EXPANDED_CATEGORIES = [
         slug: "digital-products-online-services",
         icon: "globe",
         description: "Authorized software licences, legitimate subscriptions compliant with provider terms, website templates, courses and digital services.",
-        sortOrder: 12,
+        sortOrder: 11,
         subCategories: [
             { name: "AI Tools & Subscriptions", slug: "ai-tools-subscriptions", sortOrder: 1 },
             { name: "ChatGPT Subscriptions", slug: "chatgpt-subscriptions", sortOrder: 2 },
@@ -215,7 +215,7 @@ export const EXPANDED_CATEGORIES = [
         slug: "groceries-food-products",
         icon: "shopping-basket",
         description: "Rice, grains, fresh vegetables, fruits, spices, cooking oils, dairy, snacks, beverages and household essentials.",
-        sortOrder: 13,
+        sortOrder: 12,
         subCategories: [
             { name: "Rice & Grains", slug: "rice-grains", sortOrder: 1 },
             { name: "Vegetables", slug: "vegetables", sortOrder: 2 },
@@ -235,6 +235,7 @@ export const EXPANDED_CATEGORIES = [
 ];
 
 export const DEFAULT_CATEGORIES = [
-    ...EXISTING_DEFAULT_CATEGORIES,
+    ...EXISTING_DEFAULT_CATEGORIES.filter((c) => c.slug !== "other"),
     ...EXPANDED_CATEGORIES,
+    ...EXISTING_DEFAULT_CATEGORIES.filter((c) => c.slug === "other"),
 ];

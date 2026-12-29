@@ -11,6 +11,181 @@ export const toSlug = (val) =>
 export const escapeRegex = (val) =>
     String(val || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+export const VALID_CATEGORY_ICON_KEYS = [
+    "car",
+    "home",
+    "device",
+    "briefcase",
+    "paw",
+    "shirt",
+    "sofa",
+    "beauty",
+    "gem",
+    "palette",
+    "wrench",
+    "backpack",
+    "globe",
+    "shopping-basket",
+    "box",
+    "layers",
+    "tag",
+];
+
+const ICON_KEY_ALIASES = {
+    all: "all",
+    vehicle: "car",
+    vehicles: "car",
+    car: "car",
+    property: "home",
+    properties: "home",
+    home: "home",
+    electronics: "device",
+    electronic: "device",
+    device: "device",
+    jobs: "briefcase",
+    job: "briefcase",
+    briefcase: "briefcase",
+    pets: "paw",
+    pet: "paw",
+    paw: "paw",
+    clothes: "shirt",
+    fashion: "shirt",
+    shirt: "shirt",
+    sofa: "sofa",
+    furniture: "sofa",
+    "home-appliances-furniture": "sofa",
+    "home appliances & furniture": "sofa",
+    sparkles: "beauty",
+    sparkle: "beauty",
+    beauty: "beauty",
+    flower: "beauty",
+    cosmetics: "beauty",
+    "cosmetics-beauty": "beauty",
+    "cosmetics & beauty": "beauty",
+    gem: "gem",
+    jewellery: "gem",
+    jewelry: "gem",
+    palette: "palette",
+    makeup: "palette",
+    wrench: "wrench",
+    parts: "wrench",
+    "vehicle-parts-modifications": "wrench",
+    "vehicle parts & modifications": "wrench",
+    backpack: "backpack",
+    bag: "backpack",
+    bags: "backpack",
+    "school-bags-accessories": "backpack",
+    "school bags & accessories": "backpack",
+    globe: "globe",
+    digital: "globe",
+    "digital-products-online-services": "globe",
+    "digital products & online services": "globe",
+    "shopping-basket": "shopping-basket",
+    groceries: "shopping-basket",
+    food: "shopping-basket",
+    "groceries-food-products": "shopping-basket",
+    "groceries & food products": "shopping-basket",
+    other: "box",
+    general: "box",
+    box: "box",
+    package: "box",
+    layers: "layers",
+    tag: "tag",
+    "🚗": "car",
+    "🚙": "car",
+    "🏍️": "car",
+    "🏍": "car",
+    "🏠": "home",
+    "🏡": "home",
+    "🏢": "home",
+    "📱": "device",
+    "💻": "device",
+    "📺": "device",
+    "💼": "briefcase",
+    "🐾": "paw",
+    "🐶": "paw",
+    "🐱": "paw",
+    "👕": "shirt",
+    "👗": "shirt",
+    "👟": "shirt",
+    "🛋️": "sofa",
+    "🛋": "sofa",
+    "🪑": "sofa",
+    "🛏️": "sofa",
+    "✨": "beauty",
+    "💄": "beauty",
+    "💅": "beauty",
+    "🌸": "beauty",
+    "🧴": "beauty",
+    "🔧": "wrench",
+    "⚙️": "wrench",
+    "⚙": "wrench",
+    "🎒": "backpack",
+    "👜": "backpack",
+    "🌐": "globe",
+    "🛒": "shopping-basket",
+    "🧺": "shopping-basket",
+    "🍎": "shopping-basket",
+    "📦": "box",
+};
+
+/**
+ * Normalizes category icons to supported non-emoji React icon keys and removes legacy sparkles/emojis.
+ */
+export const sanitizeCategoryIcon = (icon = "", slug = "", name = "") => {
+    const rawIcon = String(icon || "").trim();
+    const rawLower = rawIcon.toLowerCase();
+    const slugLower = String(slug || "").trim().toLowerCase();
+    const nameLower = String(name || "").trim().toLowerCase();
+
+    if (ICON_KEY_ALIASES[rawIcon]) return ICON_KEY_ALIASES[rawIcon];
+    if (ICON_KEY_ALIASES[rawLower]) return ICON_KEY_ALIASES[rawLower];
+    if (VALID_CATEGORY_ICON_KEYS.includes(rawLower)) return rawLower;
+
+    if (ICON_KEY_ALIASES[slugLower]) return ICON_KEY_ALIASES[slugLower];
+    if (ICON_KEY_ALIASES[nameLower]) return ICON_KEY_ALIASES[nameLower];
+
+    const hint = `${slugLower} ${nameLower}`.trim();
+    if (/beauty|cosmetic|skin|makeup|salon|spa|perfume/.test(hint)) return "beauty";
+    if (/part|spare|mechanic|repair|modif|tyre|tire/.test(hint)) return "wrench";
+    if (/vehicle|car|bike|auto|motor/.test(hint)) return "car";
+    if (/property|house|land|villa|shop|real/.test(hint)) return "home";
+    if (/electronic|phone|laptop|computer|tv|audio|appliance/.test(hint)) return "device";
+    if (/furniture|sofa|bed|wardrobe|table|chair/.test(hint)) return "sofa";
+    if (/job|career|work|employ/.test(hint)) return "briefcase";
+    if (/pet|dog|cat|bird|fish|animal/.test(hint)) return "paw";
+    if (/cloth|fashion|apparel|wear|dress/.test(hint)) return "shirt";
+    if (/bag|backpack|school/.test(hint)) return "backpack";
+    if (/digital|online|software|course|web|service/.test(hint)) return "globe";
+    if (/grocer|food|fruit|vegetable|spice|dairy|drink/.test(hint)) return "shopping-basket";
+    if (/other|general|misc/.test(hint)) return "box";
+
+    return "tag";
+};
+
+export const isOtherCategory = (cat) => {
+    const slug = String(cat?.slug || "").trim().toLowerCase();
+    const name = String(cat?.name || "").trim().toLowerCase();
+    return slug === "other" || name === "other";
+};
+
+/**
+ * Preserves category order while ensuring the catch-all "Other" category stays at the end.
+ */
+export const sortCategoriesWithOtherLast = (list = []) => {
+    if (!Array.isArray(list)) return [];
+    const regular = [];
+    const others = [];
+    for (const item of list) {
+        if (isOtherCategory(item)) {
+            others.push(item);
+        } else {
+            regular.push(item);
+        }
+    }
+    return [...regular, ...others];
+};
+
 export const buildCategoryLookupQuery = ({ category, categoryId } = {}) => {
     const clauses = [];
     if (categoryId && mongoose.Types.ObjectId.isValid(String(categoryId))) {

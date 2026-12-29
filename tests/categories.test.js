@@ -24,7 +24,10 @@ import {
     resolveCategoryAndSubCategory,
     buildCategoryFilterClause,
     buildSubCategoryFilterClause,
+    sanitizeCategoryIcon,
+    sortCategoriesWithOtherLast,
 } from "../utils/categoryHelper.js";
+import { getPublicCategories } from "../controllers/categoryController.js";
 import { getCategoryAnalytics } from "../controllers/analyticsController.js";
 import { resolveAdminPermissions } from "../config/permissions.js";
 
@@ -301,5 +304,88 @@ describe("Expanded Categories & Subcategories System", () => {
         const { clause } = await buildCategoryFilterClause("vehicle-parts-modifications");
         assert.ok(clause.category.$regex);
         assert.match("vehicle-parts-modifications", new RegExp(clause.category.$regex, "i"));
+    });
+
+    it("places Other at the end and avoids sparkles or emoji category icons", () => {
+        const lastCategory = DEFAULT_CATEGORIES[DEFAULT_CATEGORIES.length - 1];
+        assert.equal(lastCategory.slug, "other");
+        assert.equal(lastCategory.sortOrder, 13);
+
+        for (const cat of DEFAULT_CATEGORIES) {
+            assert.notEqual(cat.icon, "sparkles");
+            assert.match(cat.icon, /^[a-z0-9-]+$/);
+            if (cat.slug !== "other") {
+                assert.ok(cat.sortOrder < lastCategory.sortOrder);
+            }
+        }
+
+        assert.equal(sanitizeCategoryIcon("sparkles", "cosmetics-beauty"), "beauty");
+        assert.equal(sanitizeCategoryIcon("✨", "cosmetics-beauty"), "beauty");
+        assert.equal(sanitizeCategoryIcon("🚗", "vehicle"), "car");
+        assert.equal(sanitizeCategoryIcon("🔥", "custom-sale", "Custom Sale"), "tag");
+
+        const reordered = sortCategoriesWithOtherLast([
+            { slug: "vehicle", name: "Vehicles" },
+            { slug: "other", name: "Other" },
+            { slug: "groceries-food-products", name: "Groceries & Food Products" },
+        ]);
+        assert.deepEqual(
+            reordered.map((c) => c.slug),
+            ["vehicle", "groceries-food-products", "other"]
+        );
+    });
+
+    it("upgrades legacy emoji/sparkles icons and old Other sortOrder in ensureSeededCategories and getPublicCategories", async () => {
+        const saved = [];
+        const legacyDocs = DEFAULT_CATEGORIES.map((c) => {
+            const doc = {
+                _id: new mongoose.Types.ObjectId(),
+                ...c,
+                status: "ACTIVE",
+                icon: c.slug === "vehicle" ? "🚗" : c.slug === "cosmetics-beauty" ? "sparkles" : c.icon,
+                sortOrder: c.slug === "other" ? 7 : c.sortOrder,
+                async save() {
+                    saved.push({ slug: this.slug, icon: this.icon, sortOrder: this.sortOrder });
+                },
+            };
+            return doc;
+        });
+
+        mock.method(Category, "findOne", async (query) => {
+            const clauses = query?.$or || [];
+            return (
+                legacyDocs.find((doc) =>
+                    clauses.some((clause) => clause.slug && doc.slug === clause.slug)
+                ) || null
+            );
+        });
+
+        await ensureSeededCategories({ syncExpandedSubCategories: false });
+        assert.equal(saved.find((s) => s.slug === "vehicle")?.icon, "car");
+        assert.equal(saved.find((s) => s.slug === "cosmetics-beauty")?.icon, "beauty");
+        assert.equal(saved.find((s) => s.slug === "other")?.sortOrder, 13);
+
+        mock.method(Category, "find", () => ({
+            sort: () => ({
+                lean: async () => [
+                    { _id: new mongoose.Types.ObjectId(), name: "Vehicles", slug: "vehicle", icon: "🚗", sortOrder: 1, subCategories: [] },
+                    { _id: new mongoose.Types.ObjectId(), name: "Other", slug: "other", icon: "📦", sortOrder: 7, subCategories: [] },
+                    { _id: new mongoose.Types.ObjectId(), name: "Cosmetics & Beauty", slug: "cosmetics-beauty", icon: "sparkles", sortOrder: 8, subCategories: [] },
+                ],
+            }),
+        }));
+        mock.method(Ad, "aggregate", async () => []);
+
+        const res = createMockRes();
+        await getPublicCategories({}, res);
+        assert.equal(res.statusCode, 200);
+        assert.deepEqual(
+            res.body.categories.map((c) => c.slug),
+            ["vehicle", "cosmetics-beauty", "other"]
+        );
+        assert.deepEqual(
+            res.body.categories.map((c) => c.icon),
+            ["car", "beauty", "box"]
+        );
     });
 });

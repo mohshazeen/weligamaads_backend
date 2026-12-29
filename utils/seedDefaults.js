@@ -7,26 +7,9 @@ import { EXISTING_WELIGAMA_AREAS } from "../config/weligamaAreas.js";
 import { ALL_PERMISSIONS } from "../config/permissions.js";
 import {
     DEFAULT_CATEGORIES,
-    EXISTING_DEFAULT_CATEGORIES,
     EXPANDED_CATEGORIES,
 } from "../config/defaultCategories.js";
-
-const VALID_ICON_KEYS = [
-    "car",
-    "home",
-    "device",
-    "briefcase",
-    "paw",
-    "shirt",
-    "box",
-    "tag",
-    "sofa",
-    "sparkles",
-    "wrench",
-    "backpack",
-    "globe",
-    "shopping-basket",
-];
+import { VALID_CATEGORY_ICON_KEYS, sanitizeCategoryIcon } from "./categoryHelper.js";
 
 const escapeRegex = (val) => String(val || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -35,7 +18,7 @@ const escapeRegex = (val) => String(val || "").replace(/[.*+?^${}()|[\]\\]/g, "\
  * without duplicating or overwriting existing categories or admin customizations.
  */
 export const ensureSeededCategories = async ({ syncExpandedSubCategories = false } = {}) => {
-    const existingSlugs = new Set(EXISTING_DEFAULT_CATEGORIES.map((c) => c.slug));
+    const expandedSlugs = new Set(EXPANDED_CATEGORIES.map((e) => e.slug));
     const report = {
         created: [],
         preserved: [],
@@ -58,14 +41,26 @@ export const ensureSeededCategories = async ({ syncExpandedSubCategories = false
 
         report.preserved.push(existing.name);
 
-        // Upgrade legacy emoji/invalid icons on existing default categories only
-        if (existingSlugs.has(existing.slug) && !VALID_ICON_KEYS.includes(existing.icon)) {
-            existing.icon = def.icon;
-            await existing.save();
+        let dirty = false;
+
+        // Upgrade legacy emoji, sparkles, or invalid icons across seeded categories
+        const currentIcon = String(existing.icon || "").trim();
+        if (!VALID_CATEGORY_ICON_KEYS.includes(currentIcon) || currentIcon === "sparkles") {
+            existing.icon = sanitizeCategoryIcon(currentIcon, def.slug, def.name) || def.icon;
+            dirty = true;
+        }
+
+        // Move legacy "Other" (previously sortOrder 7) to the end and align shifted expanded defaults
+        if (existing.slug === "other" && Number(existing.sortOrder) === 7) {
+            existing.sortOrder = def.sortOrder;
+            dirty = true;
+        } else if (expandedSlugs.has(existing.slug) && Number(existing.sortOrder) === def.sortOrder + 1) {
+            existing.sortOrder = def.sortOrder;
+            dirty = true;
         }
 
         // For newly expanded categories, optionally ensure any missing default subcategories exist
-        if (syncExpandedSubCategories && EXPANDED_CATEGORIES.some((e) => e.slug === def.slug)) {
+        if (syncExpandedSubCategories && expandedSlugs.has(def.slug)) {
             const existingSubSlugs = new Set(
                 (existing.subCategories || []).map((s) => String(s.slug || "").toLowerCase())
             );
@@ -80,12 +75,16 @@ export const ensureSeededCategories = async ({ syncExpandedSubCategories = false
 
             if (missingSubs.length > 0) {
                 existing.subCategories.push(...missingSubs);
-                await existing.save();
+                dirty = true;
                 report.updatedSubCategories.push({
                     category: existing.name,
                     added: missingSubs.map((s) => s.name),
                 });
             }
+        }
+
+        if (dirty && typeof existing.save === "function") {
+            await existing.save();
         }
     }
 
