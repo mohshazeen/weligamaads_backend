@@ -24,7 +24,7 @@ import {
     hasPermission,
     PERMISSIONS,
 } from "../config/permissions.js";
-import { normalizeMobile, sendNotifySMS } from "../utils/smsService.js";
+import { normalizeMobile, sendNotifySMS, notifyAdPosterOnStatusUpdate } from "../utils/smsService.js";
 import {
     escapeRegex,
     resolveCategoryAndSubCategory,
@@ -1364,7 +1364,14 @@ export const approveAd = async (req, res) => {
             description: `Advertisement approved (${toStatus}): ${ad.title || ad._id}`,
         }).catch(() => {});
 
-        res.json({ success: true, message: `Advertisement ${toStatus} successfully`, ad });
+        const smsNotification = await notifyAdPosterOnStatusUpdate(ad, {
+            status: toStatus,
+            action: isFutureSchedule ? "approved" : "published",
+            note: req.body?.note || "",
+            publishAt: isFutureSchedule ? scheduledDate : null,
+        });
+
+        res.json({ success: true, message: `Advertisement ${toStatus} successfully`, ad, smsNotification });
     } catch (error) {
         res.status(500).json({ success: false, message: "Failed to approve advertisement" });
     }
@@ -1412,7 +1419,13 @@ export const publishAd = async (req, res) => {
             description: `Advertisement published: ${ad.title || ad._id}`,
         }).catch(() => {});
 
-        res.json({ success: true, message: "Advertisement published", ad });
+        const smsNotification = await notifyAdPosterOnStatusUpdate(ad, {
+            status: "published",
+            action: "published",
+            note: req.body?.note || "",
+        });
+
+        res.json({ success: true, message: "Advertisement published", ad, smsNotification });
     } catch (error) {
         res.status(500).json({ success: false, message: "Failed to publish advertisement" });
     }
@@ -1473,7 +1486,13 @@ export const rejectAd = async (req, res) => {
             description: `Advertisement rejected: ${ad.title || ad._id} (${reason})`,
         }).catch(() => {});
 
-        res.json({ success: true, message: "Advertisement rejected", ad });
+        const smsNotification = await notifyAdPosterOnStatusUpdate(ad, {
+            status: "rejected",
+            action: "rejected",
+            reason,
+        });
+
+        res.json({ success: true, message: "Advertisement rejected", ad, smsNotification });
     } catch (error) {
         res.status(500).json({ success: false, message: "Failed to reject advertisement" });
     }
@@ -1524,7 +1543,13 @@ export const requestCorrection = async (req, res) => {
             description: `Correction requested for ad "${ad.title || ad._id}": ${reason}`,
         }).catch(() => {});
 
-        res.json({ success: true, message: "Correction requested from advertiser", ad });
+        const smsNotification = await notifyAdPosterOnStatusUpdate(ad, {
+            status: "correction_requested",
+            action: "correction_requested",
+            reason,
+        });
+
+        res.json({ success: true, message: "Correction requested from advertiser", ad, smsNotification });
     } catch (error) {
         res.status(500).json({ success: false, message: "Failed to request correction" });
     }
@@ -1575,7 +1600,13 @@ export const suspendAd = async (req, res) => {
             metadata: { reason },
         }).catch(() => {});
 
-        res.json({ success: true, message: "Advertisement suspended", ad });
+        const smsNotification = await notifyAdPosterOnStatusUpdate(ad, {
+            status: "suspended",
+            action: "suspended",
+            reason,
+        });
+
+        res.json({ success: true, message: "Advertisement suspended", ad, smsNotification });
     } catch (error) {
         res.status(500).json({ success: false, message: "Failed to suspend advertisement" });
     }
@@ -1623,7 +1654,13 @@ export const reactivateAd = async (req, res) => {
             description: `Advertisement reactivated: ${ad.title || ad._id}`,
         }).catch(() => {});
 
-        res.json({ success: true, message: "Advertisement reactivated", ad });
+        const smsNotification = await notifyAdPosterOnStatusUpdate(ad, {
+            status: "published",
+            action: "reactivated",
+            note: req.body?.note || "",
+        });
+
+        res.json({ success: true, message: "Advertisement reactivated", ad, smsNotification });
     } catch (error) {
         res.status(500).json({ success: false, message: "Failed to reactivate advertisement" });
     }
@@ -1699,6 +1736,7 @@ export const bulkModerateAds = async (req, res) => {
 
         const now = new Date();
         let affected = 0;
+        let smsSummary = { sent: 0, skipped: 0, failed: 0 };
 
         if (action === "delete") {
             const delRes = await Ad.deleteMany({ _id: { $in: ids } });
@@ -1710,8 +1748,37 @@ export const bulkModerateAds = async (req, res) => {
                 suspend: "suspended",
                 reactivate: "published",
             };
+            const notificationMetaMap = {
+                approve: {
+                    type: "AD_PUBLISHED",
+                    title: "Advertisement Published",
+                    smsAction: "published",
+                    buildMessage: (ad) => `Great news! Your ad "${ad.title || "Listing"}" is now live on WeligamaAds.`,
+                },
+                reactivate: {
+                    type: "AD_REACTIVATED",
+                    title: "Advertisement Reactivated",
+                    smsAction: "reactivated",
+                    buildMessage: (ad) => `Your ad "${ad.title || "Listing"}" has been reactivated and is live again.`,
+                },
+                reject: {
+                    type: "AD_REJECTED",
+                    title: "Advertisement Rejected",
+                    smsAction: "rejected",
+                    buildMessage: (ad) => `Your ad "${ad.title || "Listing"}" was rejected. Reason: ${ad.rejectionReason}`,
+                },
+                suspend: {
+                    type: "AD_SUSPENDED",
+                    title: "Advertisement Suspended",
+                    smsAction: "suspended",
+                    buildMessage: (ad) => `Your ad "${ad.title || "Listing"}" was suspended. Reason: ${ad.suspensionReason}`,
+                },
+            };
+
             const nextStatus = statusMap[action];
+            const meta = notificationMetaMap[action];
             const ads = await Ad.find({ _id: { $in: ids } });
+            const smsTasks = [];
 
             for (const ad of ads) {
                 const fromStatus = ad.status;
@@ -1721,6 +1788,10 @@ export const bulkModerateAds = async (req, res) => {
                     ad.approvedAt = now;
                     ad.publishedAt = ad.publishedAt || now;
                     ad.suspensionReason = "";
+                    if (action === "approve") {
+                        ad.rejectionReason = "";
+                        ad.correctionNote = "";
+                    }
                 }
                 if (action === "reject") {
                     ad.rejectedBy = req.admin._id;
@@ -1743,6 +1814,45 @@ export const bulkModerateAds = async (req, res) => {
                 });
                 await ad.save();
                 affected += 1;
+
+                if (ad.user && meta) {
+                    await Notification.create({
+                        user: ad.user,
+                        ad: ad._id,
+                        type: meta.type,
+                        title: meta.title,
+                        message: meta.buildMessage(ad),
+                    }).catch(() => {});
+                }
+
+                if (meta) {
+                    const effectiveReason =
+                        action === "reject"
+                            ? ad.rejectionReason
+                            : action === "suspend"
+                                ? ad.suspensionReason
+                                : "";
+                    smsTasks.push(
+                        notifyAdPosterOnStatusUpdate(ad, {
+                            status: nextStatus,
+                            action: meta.smsAction,
+                            reason: effectiveReason,
+                        })
+                    );
+                }
+            }
+
+            if (smsTasks.length > 0) {
+                const settled = await Promise.allSettled(smsTasks);
+                for (const item of settled) {
+                    if (item.status === "fulfilled" && item.value?.sent) {
+                        smsSummary.sent += 1;
+                    } else if (item.status === "fulfilled" && item.value?.skipped) {
+                        smsSummary.skipped += 1;
+                    } else {
+                        smsSummary.failed += 1;
+                    }
+                }
             }
         }
 
@@ -1754,7 +1864,7 @@ export const bulkModerateAds = async (req, res) => {
             metadata: { ids, reason: reason || "" },
         }).catch(() => {});
 
-        res.json({ success: true, message: `Updated ${affected} advertisement(s)`, affected });
+        res.json({ success: true, message: `Updated ${affected} advertisement(s)`, affected, smsSummary });
     } catch (error) {
         res.status(500).json({ success: false, message: "Bulk moderation failed" });
     }
@@ -1806,7 +1916,22 @@ export const approveRevision = async (req, res) => {
         revision.reviewedAt = new Date();
         await revision.save();
 
-        res.json({ success: true, message: "Edit revision approved", ad, revision });
+        if (ad.user) {
+            await Notification.create({
+                user: ad.user,
+                ad: ad._id,
+                type: "AD_PUBLISHED",
+                title: "Advertisement Edit Approved",
+                message: `Your edited ad "${ad.title || "Listing"}" has been approved and is now live.`,
+            }).catch(() => {});
+        }
+
+        const smsNotification = await notifyAdPosterOnStatusUpdate(ad, {
+            status: "published",
+            action: "revision_approved",
+        });
+
+        res.json({ success: true, message: "Edit revision approved", ad, revision, smsNotification });
     } catch (error) {
         res.status(500).json({ success: false, message: "Failed to approve revision" });
     }
@@ -1819,6 +1944,7 @@ export const rejectRevision = async (req, res) => {
             return res.status(404).json({ success: false, message: "Pending revision not found" });
         }
 
+        const reason = String(req.body?.reason || "").trim();
         const ad = await Ad.findById(req.params.id);
         if (ad) {
             ad.status = "published";
@@ -1826,7 +1952,7 @@ export const rejectRevision = async (req, res) => {
                 action: "EDIT_REVISION_REJECTED",
                 fromStatus: "edit_pending",
                 toStatus: "published",
-                reason: req.body?.reason || "",
+                reason,
                 actorType: "ADMIN",
                 actorId: req.admin._id,
                 actorName: req.admin.name,
@@ -1835,12 +1961,32 @@ export const rejectRevision = async (req, res) => {
         }
 
         revision.status = "REJECTED";
-        revision.rejectionReason = req.body?.reason || "";
+        revision.rejectionReason = reason;
         revision.reviewedBy = req.admin._id;
         revision.reviewedAt = new Date();
         await revision.save();
 
-        res.json({ success: true, message: "Edit revision rejected", ad, revision });
+        let smsNotification = null;
+        if (ad) {
+            if (ad.user) {
+                await Notification.create({
+                    user: ad.user,
+                    ad: ad._id,
+                    type: "SYSTEM",
+                    title: "Advertisement Edit Not Approved",
+                    message: reason
+                        ? `Your recent edit request for "${ad.title || "Listing"}" was not approved. Reason: ${reason}`
+                        : `Your recent edit request for "${ad.title || "Listing"}" was not approved. Your previous listing remains live.`,
+                }).catch(() => {});
+            }
+            smsNotification = await notifyAdPosterOnStatusUpdate(ad, {
+                status: ad.status,
+                action: "revision_rejected",
+                reason,
+            });
+        }
+
+        res.json({ success: true, message: "Edit revision rejected", ad, revision, smsNotification });
     } catch (error) {
         res.status(500).json({ success: false, message: "Failed to reject revision" });
     }
@@ -1880,6 +2026,7 @@ export const resolveReport = async (req, res) => {
         report.resolvedAt = new Date();
         await report.save();
 
+        let smsNotification = null;
         if (shouldSuspend && hasPermission(req.admin, PERMISSIONS.SUSPEND_ADS) && report.ad) {
             const ad = await Ad.findById(report.ad);
             if (ad) {
@@ -1898,6 +2045,22 @@ export const resolveReport = async (req, res) => {
                     actorName: req.admin.name,
                 });
                 await ad.save();
+
+                if (ad.user) {
+                    await Notification.create({
+                        user: ad.user,
+                        ad: ad._id,
+                        type: "AD_SUSPENDED",
+                        title: "Advertisement Suspended",
+                        message: `Your ad "${ad.title || "Listing"}" was suspended. Reason: ${ad.suspensionReason}`,
+                    }).catch(() => {});
+                }
+
+                smsNotification = await notifyAdPosterOnStatusUpdate(ad, {
+                    status: "suspended",
+                    action: "suspended",
+                    reason: ad.suspensionReason,
+                });
             }
         }
 
@@ -1909,7 +2072,7 @@ export const resolveReport = async (req, res) => {
             description: `Report marked ${report.status}${shouldSuspend ? " & ad suspended" : ""}`,
         }).catch(() => {});
 
-        res.json({ success: true, message: "Report updated", report });
+        res.json({ success: true, message: "Report updated", report, ...(smsNotification ? { smsNotification } : {}) });
     } catch (error) {
         res.status(500).json({ success: false, message: "Failed to update report" });
     }
@@ -1923,9 +2086,20 @@ export const getSettings = async (req, res) => {
     try {
         const settings = await Setting.findOneAndUpdate(
             { key: "platform_settings" },
-            { $setOnInsert: { key: "platform_settings" } },
+            {
+                $setOnInsert: {
+                    key: "platform_settings",
+                    smsUserOnModeration: true,
+                    smsUserOnModerationInitialized: true,
+                },
+            },
             { upsert: true, returnDocument: "after" }
         );
+        if (settings && settings.smsUserOnModerationInitialized !== true) {
+            settings.smsUserOnModeration = true;
+            settings.smsUserOnModerationInitialized = true;
+            await settings.save();
+        }
         res.json({ success: true, settings });
     } catch (error) {
         res.status(500).json({ success: false, message: "Failed to load settings" });
@@ -1946,6 +2120,10 @@ export const updateSettings = async (req, res) => {
                 update[field] = req.body[field];
             }
         });
+        if (req.body.smsUserOnModeration !== undefined) {
+            update.smsUserOnModeration = Boolean(req.body.smsUserOnModeration);
+            update.smsUserOnModerationInitialized = true;
+        }
 
         const settings = await Setting.findOneAndUpdate(
             { key: "platform_settings" },

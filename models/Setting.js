@@ -33,7 +33,11 @@ const settingSchema = new mongoose.Schema(
         },
         smsUserOnModeration: {
             type: Boolean,
-            default: false,
+            default: true,
+        },
+        smsUserOnModerationInitialized: {
+            type: Boolean,
+            default: true,
         },
         requireApprovalForEdits: {
             type: Boolean,

@@ -1,6 +1,11 @@
 import axios from "axios";
+import mongoose from "mongoose";
 import Admin from "../models/Admin.js";
 import Setting from "../models/Setting.js";
+import User from "../models/User.js";
+
+const canQueryModel = (Model, methodName) =>
+    mongoose.connection.readyState === 1 || Model[methodName] !== mongoose.Model[methodName];
 
 /**
  * Normalizes Sri Lankan mobile numbers to 947XXXXXXXX (or 94XXXXXXXXX).
@@ -105,13 +110,190 @@ export const getAllActiveAdminPhones = async () => {
     return Array.from(uniquePhones.values());
 };
 
+const fetchSettingSafely = async () => {
+    if (!canQueryModel(Setting, "findOne")) return null;
+    const query = Setting.findOne({ key: "platform_settings" });
+    return typeof query?.lean === "function" ? await query.lean() : await query;
+};
+
+const isPosterModerationSmsDisabled = (settings) => {
+    if (!settings || settings.smsUserOnModeration !== false) return false;
+    // Preserve enabled default for legacy DB documents created before UI toggle existed
+    if (
+        settings._id &&
+        settings.key === "platform_settings" &&
+        settings.smsUserOnModerationInitialized !== true
+    ) {
+        return false;
+    }
+    return true;
+};
+
+const formatScheduleDate = (publishAt) => {
+    if (!publishAt) return "";
+    const d = publishAt instanceof Date ? publishAt : new Date(publishAt);
+    if (Number.isNaN(d.getTime())) return "";
+    try {
+        return d.toLocaleString("en-LK", {
+            dateStyle: "medium",
+            timeStyle: "short",
+            timeZone: "Asia/Colombo",
+        });
+    } catch {
+        return d.toISOString();
+    }
+};
+
+export const buildAdStatusSmsMessage = (
+    ad,
+    { status = "", action = "", reason = "", note = "", publishAt = null } = {}
+) => {
+    const rawTitle = String(ad?.title || ad?.propertyType || "Your Listing")
+        .replace(/\s+/g, " ")
+        .trim();
+    const shortTitle = rawTitle.length > 40 ? `${rawTitle.slice(0, 37)}...` : rawTitle;
+
+    const rawDetail = String(reason || note || "")
+        .replace(/\s+/g, " ")
+        .trim();
+    const shortDetail = rawDetail.length > 100 ? `${rawDetail.slice(0, 97)}...` : rawDetail;
+    const reasonSentence = shortDetail ? ` Reason: ${shortDetail}.` : "";
+    const detailsSentence = shortDetail ? ` Details: ${shortDetail}.` : "";
+
+    const key = String(action || status || "").toLowerCase().trim();
+
+    switch (key) {
+        case "approved": {
+            const when = formatScheduleDate(publishAt);
+            return when
+                ? `WeligamaAds: Your ad "${shortTitle}" has been approved and scheduled to publish on ${when}.`
+                : `WeligamaAds: Your ad "${shortTitle}" has been approved.`;
+        }
+        case "published":
+            return `WeligamaAds: Great news! Your ad "${shortTitle}" has been approved and is now live on WeligamaAds.`;
+        case "reactivated":
+            return `WeligamaAds: Your ad "${shortTitle}" has been reactivated and is live again on WeligamaAds.`;
+        case "revision_approved":
+            return `WeligamaAds: Your edited ad "${shortTitle}" has been approved and is now live on WeligamaAds.`;
+        case "revision_rejected":
+            return `WeligamaAds: Your edit request for ad "${shortTitle}" was not approved.${reasonSentence} Your previous listing remains live.`;
+        case "rejected":
+            return `WeligamaAds: Your ad "${shortTitle}" was rejected.${reasonSentence} Please review and update your ad.`;
+        case "correction_requested":
+        case "need_details":
+        case "details_needed":
+            return `WeligamaAds: More details needed for your ad "${shortTitle}".${detailsSentence} Please update and resubmit in My Ads.`;
+        case "suspended":
+            return `WeligamaAds: Your ad "${shortTitle}" has been suspended.${reasonSentence} Please contact support if needed.`;
+        default: {
+            const statusLabel = String(status || action || "updated")
+                .replace(/_/g, " ")
+                .trim();
+            return `WeligamaAds: Your ad "${shortTitle}" status has been updated to "${statusLabel}".${detailsSentence}`;
+        }
+    }
+};
+
+export const resolveAdPosterRecipient = async (ad) => {
+    if (!ad) return null;
+
+    let userObj = null;
+    const isPopulatedUser = Boolean(
+        ad.user &&
+        typeof ad.user === "object" &&
+        (ad.user.phone !== undefined || ad.user.firstName !== undefined || ad.user.lastName !== undefined)
+    );
+
+    if (isPopulatedUser) {
+        userObj = ad.user;
+    } else if (ad.user && canQueryModel(User, "findById")) {
+        const userId = ad.user._id && !ad.user._bsontype ? ad.user._id : ad.user;
+        if (userId) {
+            try {
+                const query = User.findById(userId);
+                userObj =
+                    typeof query?.select === "function"
+                        ? await query.select("phone firstName lastName")
+                        : await query;
+            } catch (err) {
+                console.warn(`[SMS] Unable to load ad poster user (${userId}):`, err.message);
+            }
+        }
+    }
+
+    const candidates = [
+        userObj?.phone,
+        ad.contactNumber,
+        ad.businessInfo?.phone,
+        ad.whatsappNumber,
+    ];
+
+    for (const rawPhone of candidates) {
+        if (!rawPhone) continue;
+        try {
+            const normalized = normalizeMobile(rawPhone);
+            return {
+                phone: normalized,
+                name: [userObj?.firstName, userObj?.lastName].filter(Boolean).join(" ").trim(),
+            };
+        } catch {
+            // Try next candidate phone number
+        }
+    }
+
+    return null;
+};
+
+/**
+ * Sends SMS notification to the ad poster's mobile number when an admin updates an ad's status.
+ * Never throws so moderation actions are never blocked by third-party SMS outages.
+ */
+export const notifyAdPosterOnStatusUpdate = async (
+    ad,
+    { status = "", action = "", reason = "", note = "", publishAt = null } = {}
+) => {
+    try {
+        if (!ad) {
+            return { sent: false, skipped: true, reason: "Missing advertisement" };
+        }
+
+        const settings = await fetchSettingSafely();
+        if (isPosterModerationSmsDisabled(settings)) {
+            return { sent: false, skipped: true, reason: "Disabled in settings" };
+        }
+
+        const recipient = await resolveAdPosterRecipient(ad);
+        if (!recipient?.phone) {
+            console.warn(`[SMS] No valid poster mobile number found for ad ${ad._id || ""}`);
+            return { sent: false, skipped: true, reason: "No valid mobile number" };
+        }
+
+        const message = buildAdStatusSmsMessage(ad, { status, action, reason, note, publishAt });
+        const smsResponse = await sendNotifySMS(recipient.phone, message);
+
+        console.log(
+            `[SMS] Ad status update (${action || status}) sent to ${recipient.phone} for ad ${ad._id || ""}`
+        );
+
+        return {
+            sent: true,
+            mock: Boolean(smsResponse?.mock),
+            to: recipient.phone,
+            message,
+        };
+    } catch (err) {
+        console.error("[SMS] Failed sending ad status update to poster:", err.message);
+        return { sent: false, error: err.message };
+    }
+};
+
 /**
  * Sends SMS notification to ALL active admins whenever an ad is received for review.
  * Never throws so ad submission is never blocked by third-party SMS outages.
  */
 export const notifyAllActiveAdminsAdForReview = async (ad, { isResubmission = false } = {}) => {
     try {
-        const settings = await Setting.findOne({ key: "platform_settings" }).lean();
+        const settings = await fetchSettingSafely();
         if (settings && settings.smsAdminOnNewAd === false) {
             return { sent: 0, failed: 0, skipped: true, reason: "Disabled in settings" };
         }

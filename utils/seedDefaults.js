@@ -117,11 +117,22 @@ export const ensureSeededData = async () => {
         }
 
         // 3. Ensure singleton settings exist
-        await Setting.findOneAndUpdate(
+        const platformSettings = await Setting.findOneAndUpdate(
             { key: "platform_settings" },
-            { $setOnInsert: { key: "platform_settings" } },
+            {
+                $setOnInsert: {
+                    key: "platform_settings",
+                    smsUserOnModeration: true,
+                    smsUserOnModerationInitialized: true,
+                },
+            },
             { upsert: true, returnDocument: "after" }
         );
+        if (platformSettings && platformSettings.smsUserOnModerationInitialized !== true) {
+            platformSettings.smsUserOnModeration = true;
+            platformSettings.smsUserOnModerationInitialized = true;
+            await platformSettings.save();
+        }
 
         // 4. Ensure at least one Super Admin exists if Admin collection is empty (read strictly from backend/.env)
         const adminCount = await Admin.countDocuments();

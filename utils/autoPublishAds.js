@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import Ad from "../models/Ad.js";
 import Setting from "../models/Setting.js";
 import Notification from "../models/Notification.js";
+import { notifyAdPosterOnStatusUpdate } from "./smsService.js";
 
 const startAutoPublishAds = () => {
     cron.schedule("*/1 * * * *", async () => {
@@ -16,7 +17,7 @@ const startAutoPublishAds = () => {
                 const approvedDue = await Ad.find({
                     status: "approved",
                     publishAt: { $lte: now },
-                }).select("_id title user");
+                }).select("_id title propertyType user contactNumber whatsappNumber businessInfo");
 
                 if (approvedDue.length > 0) {
                     const ids = approvedDue.map((a) => a._id);
@@ -51,6 +52,15 @@ const startAutoPublishAds = () => {
                     if (notifications.length > 0) {
                         await Notification.insertMany(notifications).catch(() => {});
                     }
+
+                    await Promise.allSettled(
+                        approvedDue.map((ad) =>
+                            notifyAdPosterOnStatusUpdate(ad, {
+                                status: "published",
+                                action: "published",
+                            })
+                        )
+                    );
                 }
             }
 
