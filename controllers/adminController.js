@@ -1317,6 +1317,44 @@ export const updateAdminAd = async (req, res) => {
     }
 };
 
+const isLatestSubmissionAnEdit = (ad) => {
+    const history = Array.isArray(ad?.moderationHistory) ? ad.moderationHistory : [];
+    for (let i = history.length - 1; i >= 0; i -= 1) {
+        const act = String(history[i]?.action || "");
+        if (
+            [
+                "EDITED_FOR_REVIEW",
+                "EDITED_RESUBMITTED_FOR_REVIEW",
+                "EDIT_SUBMITTED",
+                "RESUBMITTED_FOR_REVIEW",
+            ].includes(act)
+        ) {
+            return true;
+        }
+        if (
+            [
+                "SUBMITTED_FOR_REVIEW",
+                "ADMIN_CREATED",
+                "APPROVED_AND_PUBLISHED",
+                "APPROVED_SCHEDULED",
+                "PUBLISHED",
+                "REJECTED",
+                "CORRECTION_REQUESTED",
+                "SUSPENDED",
+                "REACTIVATED",
+                "EDIT_REVISION_APPROVED",
+                "EDIT_REVISION_REJECTED",
+            ].includes(act)
+        ) {
+            return false;
+        }
+    }
+    return ad?.status === "edit_pending";
+};
+
+const canQueryRevisionModel = (methodName) =>
+    mongoose.connection.readyState === 1 || AdRevision[methodName] !== mongoose.Model[methodName];
+
 export const approveAd = async (req, res) => {
     try {
         const ad = await Ad.findById(req.params.id);
@@ -1328,7 +1366,21 @@ export const approveAd = async (req, res) => {
         const isFutureSchedule = !publishNow && scheduledDate && scheduledDate > now;
 
         const fromStatus = ad.status;
+        const isEdit = isLatestSubmissionAnEdit(ad);
         const toStatus = isFutureSchedule ? "approved" : "published";
+
+        if (fromStatus === "edit_pending" && canQueryRevisionModel("findOne")) {
+            const pendingRevision = await AdRevision.findOne({ ad: ad._id, status: "PENDING" })
+                .sort({ createdAt: -1 })
+                .catch(() => null);
+            if (pendingRevision) {
+                Object.assign(ad, pendingRevision.proposedData || {});
+                pendingRevision.status = "APPROVED";
+                pendingRevision.reviewedBy = req.admin._id;
+                pendingRevision.reviewedAt = now;
+                await pendingRevision.save().catch(() => {});
+            }
+        }
 
         ad.status = toStatus;
         ad.approvedBy = req.admin._id;
@@ -1338,9 +1390,11 @@ export const approveAd = async (req, res) => {
         if (isFutureSchedule) {
             ad.publishAt = scheduledDate;
         } else {
+            ad.publishAt = null;
             ad.publishedAt = now;
         }
 
+        if (!Array.isArray(ad.moderationHistory)) ad.moderationHistory = [];
         ad.moderationHistory.push({
             action: isFutureSchedule ? "APPROVED_SCHEDULED" : "APPROVED_AND_PUBLISHED",
             fromStatus,
@@ -1358,10 +1412,16 @@ export const approveAd = async (req, res) => {
                 user: ad.user,
                 ad: ad._id,
                 type: isFutureSchedule ? "AD_APPROVED" : "AD_PUBLISHED",
-                title: isFutureSchedule ? "Advertisement Approved" : "Advertisement Published",
+                title: isEdit
+                    ? isFutureSchedule
+                        ? "Edited Advertisement Approved"
+                        : "Edited Advertisement Published"
+                    : isFutureSchedule
+                        ? "Advertisement Approved"
+                        : "Advertisement Published",
                 message: isFutureSchedule
-                    ? `Your ad "${ad.title || "Listing"}" was approved and scheduled to publish.`
-                    : `Great news! Your ad "${ad.title || "Listing"}" is now live on WeligamaAds.lk`,
+                    ? `Your ${isEdit ? "edited " : ""}ad "${ad.title || "Listing"}" was approved and scheduled to publish.`
+                    : `Great news! Your ${isEdit ? "edited " : ""}ad "${ad.title || "Listing"}" is now live on WeligamaAds.lk`,
             }).catch(() => {});
         }
 
@@ -1379,6 +1439,7 @@ export const approveAd = async (req, res) => {
             action: isFutureSchedule ? "approved" : "published",
             note: req.body?.note || "",
             publishAt: isFutureSchedule ? scheduledDate : null,
+            isEdit,
         });
 
         res.json({ success: true, message: `Advertisement ${toStatus} successfully`, ad, smsNotification });
@@ -1394,11 +1455,28 @@ export const publishAd = async (req, res) => {
 
         const now = new Date();
         const fromStatus = ad.status;
+        const isEdit = isLatestSubmissionAnEdit(ad);
+
+        if (fromStatus === "edit_pending" && canQueryRevisionModel("findOne")) {
+            const pendingRevision = await AdRevision.findOne({ ad: ad._id, status: "PENDING" })
+                .sort({ createdAt: -1 })
+                .catch(() => null);
+            if (pendingRevision) {
+                Object.assign(ad, pendingRevision.proposedData || {});
+                pendingRevision.status = "APPROVED";
+                pendingRevision.reviewedBy = req.admin._id;
+                pendingRevision.reviewedAt = now;
+                await pendingRevision.save().catch(() => {});
+            }
+        }
+
         ad.status = "published";
+        ad.publishAt = null;
         ad.publishedAt = now;
         if (!ad.approvedBy) ad.approvedBy = req.admin._id;
         if (!ad.approvedAt) ad.approvedAt = now;
 
+        if (!Array.isArray(ad.moderationHistory)) ad.moderationHistory = [];
         ad.moderationHistory.push({
             action: "PUBLISHED",
             fromStatus,
@@ -1415,8 +1493,8 @@ export const publishAd = async (req, res) => {
                 user: ad.user,
                 ad: ad._id,
                 type: "AD_PUBLISHED",
-                title: "Advertisement Published",
-                message: `Your ad "${ad.title || "Listing"}" is now published.`,
+                title: isEdit ? "Edited Advertisement Published" : "Advertisement Published",
+                message: `Your ${isEdit ? "edited " : ""}ad "${ad.title || "Listing"}" is now published.`,
             }).catch(() => {});
         }
 
@@ -1433,6 +1511,7 @@ export const publishAd = async (req, res) => {
             status: "published",
             action: "published",
             note: req.body?.note || "",
+            isEdit,
         });
 
         res.json({ success: true, message: "Advertisement published", ad, smsNotification });
@@ -1452,12 +1531,28 @@ export const rejectAd = async (req, res) => {
         }
 
         const fromStatus = ad.status;
+        const isEdit = isLatestSubmissionAnEdit(ad);
         ad.status = "rejected";
         ad.rejectedBy = req.admin._id;
         ad.rejectedAt = new Date();
         ad.rejectionReason = reason;
 
+        if (fromStatus === "edit_pending" && canQueryRevisionModel("updateMany")) {
+            await AdRevision.updateMany(
+                { ad: ad._id, status: "PENDING" },
+                {
+                    $set: {
+                        status: "REJECTED",
+                        rejectionReason: reason,
+                        reviewedBy: req.admin._id,
+                        reviewedAt: ad.rejectedAt,
+                    },
+                }
+            ).catch(() => {});
+        }
+
         if (req.body?.note) {
+            if (!Array.isArray(ad.moderationNotes)) ad.moderationNotes = [];
             ad.moderationNotes.push({
                 note: String(req.body.note).trim(),
                 admin: req.admin._id,
@@ -1465,6 +1560,7 @@ export const rejectAd = async (req, res) => {
             });
         }
 
+        if (!Array.isArray(ad.moderationHistory)) ad.moderationHistory = [];
         ad.moderationHistory.push({
             action: "REJECTED",
             fromStatus,
@@ -1482,8 +1578,8 @@ export const rejectAd = async (req, res) => {
                 user: ad.user,
                 ad: ad._id,
                 type: "AD_REJECTED",
-                title: "Advertisement Rejected",
-                message: `Your ad "${ad.title || "Listing"}" was rejected. Reason: ${reason}`,
+                title: isEdit ? "Edited Advertisement Rejected" : "Advertisement Rejected",
+                message: `Your ${isEdit ? "edited " : ""}ad "${ad.title || "Listing"}" was rejected. Reason: ${reason}`,
             }).catch(() => {});
         }
 
@@ -1500,6 +1596,7 @@ export const rejectAd = async (req, res) => {
             status: "rejected",
             action: "rejected",
             reason,
+            isEdit,
         });
 
         res.json({ success: true, message: "Advertisement rejected", ad, smsNotification });
@@ -1519,10 +1616,12 @@ export const requestCorrection = async (req, res) => {
         }
 
         const fromStatus = ad.status;
+        const isEdit = isLatestSubmissionAnEdit(ad);
         ad.status = "correction_requested";
         ad.correctionRequestedAt = new Date();
         ad.correctionNote = reason;
 
+        if (!Array.isArray(ad.moderationHistory)) ad.moderationHistory = [];
         ad.moderationHistory.push({
             action: "CORRECTION_REQUESTED",
             fromStatus,
@@ -1540,7 +1639,7 @@ export const requestCorrection = async (req, res) => {
                 ad: ad._id,
                 type: "AD_CORRECTION_REQUESTED",
                 title: "Corrections Requested",
-                message: `Please update your ad "${ad.title || "Listing"}": ${reason}`,
+                message: `Please update your ${isEdit ? "edited " : ""}ad "${ad.title || "Listing"}": ${reason}`,
             }).catch(() => {});
         }
 
@@ -1557,6 +1656,7 @@ export const requestCorrection = async (req, res) => {
             status: "correction_requested",
             action: "correction_requested",
             reason,
+            isEdit,
         });
 
         res.json({ success: true, message: "Correction requested from advertiser", ad, smsNotification });
@@ -1572,12 +1672,14 @@ export const suspendAd = async (req, res) => {
 
         const reason = String(req.body?.reason || "Suspended by administrator").trim();
         const fromStatus = ad.status;
+        const isEdit = isLatestSubmissionAnEdit(ad);
 
         ad.status = "suspended";
         ad.suspendedBy = req.admin._id;
         ad.suspendedAt = new Date();
         ad.suspensionReason = reason;
 
+        if (!Array.isArray(ad.moderationHistory)) ad.moderationHistory = [];
         ad.moderationHistory.push({
             action: "SUSPENDED",
             fromStatus,
@@ -1614,6 +1716,7 @@ export const suspendAd = async (req, res) => {
             status: "suspended",
             action: "suspended",
             reason,
+            isEdit,
         });
 
         res.json({ success: true, message: "Advertisement suspended", ad, smsNotification });
@@ -1628,12 +1731,14 @@ export const reactivateAd = async (req, res) => {
         if (!ad) return res.status(404).json({ success: false, message: "Advertisement not found" });
 
         const fromStatus = ad.status;
+        const isEdit = isLatestSubmissionAnEdit(ad);
         ad.status = "published";
         ad.suspendedBy = null;
         ad.suspendedAt = null;
         ad.suspensionReason = "";
         if (!ad.publishedAt) ad.publishedAt = new Date();
 
+        if (!Array.isArray(ad.moderationHistory)) ad.moderationHistory = [];
         ad.moderationHistory.push({
             action: "REACTIVATED",
             fromStatus,
@@ -1668,6 +1773,7 @@ export const reactivateAd = async (req, res) => {
             status: "published",
             action: "reactivated",
             note: req.body?.note || "",
+            isEdit,
         });
 
         res.json({ success: true, message: "Advertisement reactivated", ad, smsNotification });
@@ -1749,8 +1855,32 @@ export const bulkModerateAds = async (req, res) => {
         let smsSummary = { sent: 0, skipped: 0, failed: 0 };
 
         if (action === "delete") {
+            const canQueryAds =
+                mongoose.connection.readyState === 1 || Ad.find !== mongoose.Model.find;
+            const adsToDelete = canQueryAds ? await Ad.find({ _id: { $in: ids } }).catch(() => []) : [];
             const delRes = await Ad.deleteMany({ _id: { $in: ids } });
             affected = delRes.deletedCount;
+            if (Array.isArray(adsToDelete) && adsToDelete.length > 0) {
+                const settled = await Promise.allSettled(
+                    adsToDelete.map((adDoc) =>
+                        notifyAdPosterOnStatusUpdate(adDoc, {
+                            status: "deleted",
+                            action: "deleted",
+                            reason: String(reason || "").trim(),
+                            isEdit: isLatestSubmissionAnEdit(adDoc),
+                        })
+                    )
+                );
+                for (const item of settled) {
+                    if (item.status === "fulfilled" && item.value?.sent) {
+                        smsSummary.sent += 1;
+                    } else if (item.status === "fulfilled" && item.value?.skipped) {
+                        smsSummary.skipped += 1;
+                    } else {
+                        smsSummary.failed += 1;
+                    }
+                }
+            }
         } else {
             const statusMap = {
                 approve: "published",
@@ -1792,10 +1922,12 @@ export const bulkModerateAds = async (req, res) => {
 
             for (const ad of ads) {
                 const fromStatus = ad.status;
+                const isEdit = isLatestSubmissionAnEdit(ad);
                 ad.status = nextStatus;
                 if (action === "approve" || action === "reactivate") {
                     ad.approvedBy = req.admin._id;
                     ad.approvedAt = now;
+                    ad.publishAt = null;
                     ad.publishedAt = ad.publishedAt || now;
                     ad.suspensionReason = "";
                     if (action === "approve") {
@@ -1813,6 +1945,7 @@ export const bulkModerateAds = async (req, res) => {
                     ad.suspendedAt = now;
                     ad.suspensionReason = String(reason || "Bulk suspended by admin").trim();
                 }
+                if (!Array.isArray(ad.moderationHistory)) ad.moderationHistory = [];
                 ad.moderationHistory.push({
                     action: `BULK_${action.toUpperCase()}`,
                     fromStatus,
@@ -1847,6 +1980,7 @@ export const bulkModerateAds = async (req, res) => {
                             status: nextStatus,
                             action: meta.smsAction,
                             reason: effectiveReason,
+                            isEdit,
                         })
                     );
                 }
@@ -1885,6 +2019,8 @@ export const deleteAd = async (req, res) => {
         const ad = await Ad.findByIdAndDelete(req.params.id);
         if (!ad) return res.status(404).json({ success: false, message: "Advertisement not found" });
 
+        const isEdit = isLatestSubmissionAnEdit(ad);
+
         await ActivityLog.create({
             action: "AD_DELETED",
             actorType: "ADMIN",
@@ -1893,7 +2029,13 @@ export const deleteAd = async (req, res) => {
             description: `Advertisement deleted by admin: ${ad.title || ad._id}`,
         }).catch(() => {});
 
-        res.json({ success: true, message: "Advertisement deleted permanently" });
+        const smsNotification = await notifyAdPosterOnStatusUpdate(ad, {
+            status: "deleted",
+            action: "deleted",
+            isEdit,
+        });
+
+        res.json({ success: true, message: "Advertisement deleted permanently", smsNotification });
     } catch (error) {
         res.status(500).json({ success: false, message: "Failed to delete advertisement" });
     }
@@ -2101,14 +2243,27 @@ export const getSettings = async (req, res) => {
                     key: "platform_settings",
                     smsUserOnModeration: true,
                     smsUserOnModerationInitialized: true,
+                    requireApprovalForEdits: true,
+                    requireApprovalForEditsInitialized: true,
                 },
             },
             { upsert: true, returnDocument: "after" }
         );
-        if (settings && settings.smsUserOnModerationInitialized !== true) {
-            settings.smsUserOnModeration = true;
-            settings.smsUserOnModerationInitialized = true;
-            await settings.save();
+        if (settings) {
+            let dirty = false;
+            if (settings.smsUserOnModerationInitialized !== true) {
+                settings.smsUserOnModeration = true;
+                settings.smsUserOnModerationInitialized = true;
+                dirty = true;
+            }
+            if (settings.requireApprovalForEditsInitialized !== true) {
+                settings.requireApprovalForEdits = true;
+                settings.requireApprovalForEditsInitialized = true;
+                dirty = true;
+            }
+            if (dirty) {
+                await settings.save();
+            }
         }
         res.json({ success: true, settings });
     } catch (error) {
@@ -2133,6 +2288,10 @@ export const updateSettings = async (req, res) => {
         if (req.body.smsUserOnModeration !== undefined) {
             update.smsUserOnModeration = Boolean(req.body.smsUserOnModeration);
             update.smsUserOnModerationInitialized = true;
+        }
+        if (req.body.requireApprovalForEdits !== undefined) {
+            update.requireApprovalForEdits = Boolean(req.body.requireApprovalForEdits);
+            update.requireApprovalForEditsInitialized = true;
         }
 
         const settings = await Setting.findOneAndUpdate(

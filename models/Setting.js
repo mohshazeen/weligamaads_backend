@@ -41,7 +41,11 @@ const settingSchema = new mongoose.Schema(
         },
         requireApprovalForEdits: {
             type: Boolean,
-            default: false,
+            default: true,
+        },
+        requireApprovalForEditsInitialized: {
+            type: Boolean,
+            default: true,
         },
         autoPublishApprovedAds: {
             type: Boolean,

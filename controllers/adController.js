@@ -664,16 +664,21 @@ export const updateAd = async (req, res) => {
         let images = Array.isArray(ad.images) ? [...ad.images] : [];
 
         if (req.body.removeImages) {
-            const removeList = Array.isArray(req.body.removeImages)
+            const removeList = (Array.isArray(req.body.removeImages)
                 ? req.body.removeImages
-                : [req.body.removeImages];
+                : [req.body.removeImages]
+            )
+                .map((item) => String(item || "").trim())
+                .filter(Boolean);
 
-            images = images.filter(
-                (img) =>
-                    !removeList.some(
-                        (removeImg) => removeImg.includes(img) || img.includes(removeImg)
-                    )
-            );
+            if (removeList.length > 0) {
+                images = images.filter(
+                    (img) =>
+                        !removeList.some(
+                            (removeImg) => removeImg.includes(img) || img.includes(removeImg)
+                        )
+                );
+            }
         }
 
         if (req.files?.length > 0) {
@@ -681,8 +686,36 @@ export const updateAd = async (req, res) => {
             images = [...images, ...newImages];
         }
 
-        const settings = await Setting.findOne({ key: "platform_settings" }).lean();
-        const wasPendingCorrectionOrDraft = ["draft", "correction_requested", "rejected"].includes(ad.status);
+        if (req.body.price !== undefined && req.body.price !== "") {
+            const parsedPrice = Number(req.body.price);
+            if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+                return res.status(400).json({ message: "Price must be a valid non-negative number" });
+            }
+        }
+        if (req.body.salary !== undefined && req.body.salary !== "") {
+            const parsedSalary = Number(req.body.salary);
+            if (!Number.isFinite(parsedSalary) || parsedSalary < 0) {
+                return res.status(400).json({ message: "Salary must be a valid non-negative number" });
+            }
+        }
+
+        const canQuerySettings =
+            mongoose.connection.readyState === 1 ||
+            Setting.findOne !== mongoose.Model.findOne;
+        const settings = canQuerySettings
+            ? await (async () => {
+                  const q = Setting.findOne({ key: "platform_settings" });
+                  return typeof q?.lean === "function" ? q.lean() : q;
+              })()
+            : null;
+        const requireApprovalForEdits =
+            !settings ||
+            settings.requireApprovalForEditsInitialized !== true ||
+            settings.requireApprovalForEdits !== false;
+        const isExplicitDraft =
+            req.body.isDraft === "true" ||
+            req.body.isDraft === true ||
+            req.body.status === "draft";
         const explicitResubmit = req.body.submitForReview === "true" || req.body.submitForReview === true;
 
         if (Array.isArray(req.body.category)) {
@@ -788,6 +821,7 @@ export const updateAd = async (req, res) => {
                         : null
                     : ad.salary,
             whatsappNumber: req.body.whatsappNumber !== undefined ? req.body.whatsappNumber : ad.whatsappNumber,
+            contactNumber: req.body.contactNumber !== undefined ? req.body.contactNumber : ad.contactNumber,
             subCategory: nextSubCategory,
             subCategoryId: nextSubCategoryId,
             businessName: req.body.businessName !== undefined ? req.body.businessName : ad.businessName,
@@ -821,68 +855,46 @@ export const updateAd = async (req, res) => {
             [req.user.firstName, req.user.lastName].filter(Boolean).join(" ").trim() ||
             req.user.phone;
 
-        // If platform requires admin re-approval on live ad edits
-        if (
-            settings?.requireApprovalForEdits &&
-            PUBLIC_AD_STATUSES.includes(ad.status) &&
-            !explicitResubmit
-        ) {
-            await AdRevision.create({
-                ad: ad._id,
-                submittedBy: req.user._id || req.user.id,
-                previousData: {
-                    title: ad.title,
-                    price: ad.price,
-                    category: ad.category,
-                    categoryId: ad.categoryId,
-                    subCategory: ad.subCategory,
-                    subCategoryId: ad.subCategoryId,
-                    description: ad.description,
-                    location: ad.location,
-                    images: ad.images,
-                    negotiable: ad.negotiable,
-                    instantDelivery: ad.instantDelivery,
-                    customAttributes: ad.customAttributes,
-                },
-                proposedData: proposedFields,
-                status: "PENDING",
-            });
-
-            const previousStatus = ad.status;
-            ad.status = "edit_pending";
-            ad.moderationHistory.push({
-                action: "EDIT_SUBMITTED",
-                fromStatus: previousStatus,
-                toStatus: "edit_pending",
-                note: "Advertiser submitted edits for review",
-                actorType: "USER",
-                actorId: req.user._id || req.user.id,
-                actorName,
-            });
-            await ad.save();
-
-            await notifyAllActiveAdminsAdForReview(ad, { isResubmission: true });
-            return res.json(ad);
-        }
-
         const previousStatus = ad.status;
+        const wasLiveOrPublished = PUBLIC_AD_STATUSES.includes(previousStatus);
+        const wasInReviewQueue = ["pending", "pending_review"].includes(previousStatus);
+        const wasCorrectionOrRejectedOrDraft = ["draft", "correction_requested", "rejected"].includes(previousStatus);
+
         Object.assign(ad, proposedFields);
 
         let movedToReview = false;
-        if (wasPendingCorrectionOrDraft || explicitResubmit) {
-            if (req.body.isDraft === "true" || req.body.isDraft === true) {
-                ad.status = "draft";
-            } else {
-                ad.status = "pending_review";
-                movedToReview = true;
-            }
+        if (isExplicitDraft && previousStatus === "draft") {
+            ad.status = "draft";
+        } else if (
+            (wasLiveOrPublished && (requireApprovalForEdits || explicitResubmit)) ||
+            wasInReviewQueue ||
+            wasCorrectionOrRejectedOrDraft ||
+            explicitResubmit
+        ) {
+            ad.status = "pending_review";
+            ad.publishAt = null;
+            ad.rejectionReason = "";
+            ad.correctionNote = "";
+            movedToReview = true;
+        }
+
+        if (!Array.isArray(ad.moderationHistory)) {
+            ad.moderationHistory = [];
         }
 
         ad.moderationHistory.push({
-            action: movedToReview ? "RESUBMITTED_FOR_REVIEW" : "EDITED",
+            action: movedToReview
+                ? wasLiveOrPublished || wasInReviewQueue
+                    ? "EDITED_FOR_REVIEW"
+                    : "RESUBMITTED_FOR_REVIEW"
+                : "EDITED",
             fromStatus: previousStatus,
             toStatus: ad.status,
-            note: movedToReview ? "Updated and resubmitted for review" : "Advertisement updated by owner",
+            note: movedToReview
+                ? wasLiveOrPublished
+                    ? "Advertisement edited by owner and sent to admin review before publishing"
+                    : "Advertisement edited and sent for admin review"
+                : "Advertisement updated by owner",
             actorType: "USER",
             actorId: req.user._id || req.user.id,
             actorName,
@@ -890,11 +902,46 @@ export const updateAd = async (req, res) => {
 
         await ad.save();
 
-        if (movedToReview) {
-            await notifyAllActiveAdminsAdForReview(ad, { isResubmission: true });
+        if (
+            previousStatus === "edit_pending" &&
+            (mongoose.connection.readyState === 1 || AdRevision.updateMany !== mongoose.Model.updateMany)
+        ) {
+            await AdRevision.updateMany(
+                { ad: ad._id, status: "PENDING" },
+                { $set: { status: "REJECTED", rejectionReason: "Superseded by newer advertisement edit" } }
+            ).catch(() => {});
         }
 
-        res.json(ad);
+        await ActivityLog.create({
+            action: movedToReview ? "AD_EDITED_FOR_REVIEW" : "AD_EDITED",
+            actorType: "USER",
+            user: req.user._id || req.user.id,
+            ad: ad._id,
+            description: `${movedToReview ? "Edited advertisement sent for admin review" : "Advertisement updated by owner"}: ${ad.title || ad.propertyType || ad._id}`,
+        }).catch(() => {});
+
+        let adminSmsNotification = null;
+        if (movedToReview) {
+            await Notification.create({
+                user: req.user._id || req.user.id,
+                ad: ad._id,
+                type: "AD_SUBMITTED",
+                title: "Edited Advertisement Sent for Review",
+                message: `Your edited advertisement "${ad.title || ad.propertyType || "Listing"}" has been sent for admin review before publishing.`,
+            }).catch(() => {});
+
+            adminSmsNotification = await notifyAllActiveAdminsAdForReview(ad, {
+                isResubmission: true,
+                isEdit: true,
+            });
+        }
+
+        const responseAd = typeof ad.toObject === "function" ? ad.toObject() : { ...ad };
+        res.json({
+            ...responseAd,
+            sentForReview: movedToReview,
+            ...(adminSmsNotification ? { adminSmsNotification } : {}),
+        });
     } catch (error) {
         console.error("UPDATE AD ERROR:", error);
         res.status(500).json({ message: error.message });
@@ -948,7 +995,10 @@ export const submitAdForReview = async (req, res) => {
             message: `Your advertisement "${ad.title || "Listing"}" is now pending admin review.`,
         }).catch(() => {});
 
-        await notifyAllActiveAdminsAdForReview(ad, { isResubmission: fromStatus !== "draft" });
+        await notifyAllActiveAdminsAdForReview(ad, {
+            isResubmission: fromStatus !== "draft",
+            isEdit: ["correction_requested", "rejected"].includes(fromStatus),
+        });
 
         res.json({ success: true, message: "Advertisement submitted for review", ad });
     } catch (error) {

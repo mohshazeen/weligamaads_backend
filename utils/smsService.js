@@ -146,7 +146,7 @@ const formatScheduleDate = (publishAt) => {
 
 export const buildAdStatusSmsMessage = (
     ad,
-    { status = "", action = "", reason = "", note = "", publishAt = null } = {}
+    { status = "", action = "", reason = "", note = "", publishAt = null, isEdit = false } = {}
 ) => {
     const rawTitle = String(ad?.title || ad?.propertyType || "Your Listing")
         .replace(/\s+/g, " ")
@@ -159,6 +159,7 @@ export const buildAdStatusSmsMessage = (
     const shortDetail = rawDetail.length > 100 ? `${rawDetail.slice(0, 97)}...` : rawDetail;
     const reasonSentence = shortDetail ? ` Reason: ${shortDetail}.` : "";
     const detailsSentence = shortDetail ? ` Details: ${shortDetail}.` : "";
+    const adLabel = isEdit ? "Your edited ad" : "Your ad";
 
     const key = String(action || status || "").toLowerCase().trim();
 
@@ -166,30 +167,34 @@ export const buildAdStatusSmsMessage = (
         case "approved": {
             const when = formatScheduleDate(publishAt);
             return when
-                ? `WeligamaAds: Your ad "${shortTitle}" has been approved and scheduled to publish on ${when}.`
-                : `WeligamaAds: Your ad "${shortTitle}" has been approved.`;
+                ? `WeligamaAds: ${adLabel} "${shortTitle}" has been approved and scheduled to publish on ${when}.`
+                : `WeligamaAds: ${adLabel} "${shortTitle}" has been approved.`;
         }
         case "published":
-            return `WeligamaAds: Great news! Your ad "${shortTitle}" has been approved and is now live on WeligamaAds.`;
+            return isEdit
+                ? `WeligamaAds: Your edited ad "${shortTitle}" has been approved and is now live on WeligamaAds.`
+                : `WeligamaAds: Great news! Your ad "${shortTitle}" has been approved and is now live on WeligamaAds.`;
         case "reactivated":
-            return `WeligamaAds: Your ad "${shortTitle}" has been reactivated and is live again on WeligamaAds.`;
+            return `WeligamaAds: ${adLabel} "${shortTitle}" has been reactivated and is live again on WeligamaAds.`;
         case "revision_approved":
             return `WeligamaAds: Your edited ad "${shortTitle}" has been approved and is now live on WeligamaAds.`;
         case "revision_rejected":
             return `WeligamaAds: Your edit request for ad "${shortTitle}" was not approved.${reasonSentence} Your previous listing remains live.`;
         case "rejected":
-            return `WeligamaAds: Your ad "${shortTitle}" was rejected.${reasonSentence} Please review and update your ad.`;
+            return `WeligamaAds: ${adLabel} "${shortTitle}" was rejected.${reasonSentence} Please review and update your ad.`;
         case "correction_requested":
         case "need_details":
         case "details_needed":
-            return `WeligamaAds: More details needed for your ad "${shortTitle}".${detailsSentence} Please update and resubmit in My Ads.`;
+            return `WeligamaAds: More details needed for ${isEdit ? "your edited ad" : "your ad"} "${shortTitle}".${detailsSentence} Please update and resubmit in My Ads.`;
         case "suspended":
-            return `WeligamaAds: Your ad "${shortTitle}" has been suspended.${reasonSentence} Please contact support if needed.`;
+            return `WeligamaAds: ${adLabel} "${shortTitle}" has been suspended.${reasonSentence} Please contact support if needed.`;
+        case "deleted":
+            return `WeligamaAds: ${adLabel} "${shortTitle}" was removed by an administrator.${reasonSentence}`;
         default: {
             const statusLabel = String(status || action || "updated")
                 .replace(/_/g, " ")
                 .trim();
-            return `WeligamaAds: Your ad "${shortTitle}" status has been updated to "${statusLabel}".${detailsSentence}`;
+            return `WeligamaAds: ${adLabel} "${shortTitle}" status has been updated to "${statusLabel}".${detailsSentence}`;
         }
     }
 };
@@ -201,7 +206,7 @@ export const resolveAdPosterRecipient = async (ad) => {
     const isPopulatedUser = Boolean(
         ad.user &&
         typeof ad.user === "object" &&
-        (ad.user.phone !== undefined || ad.user.firstName !== undefined || ad.user.lastName !== undefined)
+        ad.user.phone !== undefined
     );
 
     if (isPopulatedUser) {
@@ -250,7 +255,7 @@ export const resolveAdPosterRecipient = async (ad) => {
  */
 export const notifyAdPosterOnStatusUpdate = async (
     ad,
-    { status = "", action = "", reason = "", note = "", publishAt = null } = {}
+    { status = "", action = "", reason = "", note = "", publishAt = null, isEdit = false } = {}
 ) => {
     try {
         if (!ad) {
@@ -268,7 +273,14 @@ export const notifyAdPosterOnStatusUpdate = async (
             return { sent: false, skipped: true, reason: "No valid mobile number" };
         }
 
-        const message = buildAdStatusSmsMessage(ad, { status, action, reason, note, publishAt });
+        const message = buildAdStatusSmsMessage(ad, {
+            status,
+            action,
+            reason,
+            note,
+            publishAt,
+            isEdit,
+        });
         const smsResponse = await sendNotifySMS(recipient.phone, message);
 
         console.log(
@@ -291,7 +303,10 @@ export const notifyAdPosterOnStatusUpdate = async (
  * Sends SMS notification to ALL active admins whenever an ad is received for review.
  * Never throws so ad submission is never blocked by third-party SMS outages.
  */
-export const notifyAllActiveAdminsAdForReview = async (ad, { isResubmission = false } = {}) => {
+export const notifyAllActiveAdminsAdForReview = async (
+    ad,
+    { isResubmission = false, isEdit = false } = {}
+) => {
     try {
         const settings = await fetchSettingSafely();
         if (settings && settings.smsAdminOnNewAd === false) {
@@ -308,9 +323,10 @@ export const notifyAllActiveAdminsAdForReview = async (ad, { isResubmission = fa
         const shortTitle = rawTitle.length > 35 ? `${rawTitle.slice(0, 32)}...` : rawTitle;
         const area = ad?.location ? ` in ${ad.location}` : "";
         const category = ad?.category ? ` [${ad.category}]` : "";
-        const prefix = isResubmission ? "Updated ad" : "New ad";
+        const prefix = isEdit ? "Edited ad" : isResubmission ? "Updated ad" : "New ad";
+        const reviewPurpose = isEdit ? "edit review" : "review";
 
-        const message = `WeligamaAds Alert: ${prefix} "${shortTitle}"${category}${area} received for review. Please log in to the admin dashboard to review.`;
+        const message = `WeligamaAds Alert: ${prefix} "${shortTitle}"${category}${area} received for ${reviewPurpose}. Please log in to the admin dashboard to review.`;
 
         const results = await Promise.allSettled(
             recipients.map((recipient) => sendNotifySMS(recipient.phone, message))

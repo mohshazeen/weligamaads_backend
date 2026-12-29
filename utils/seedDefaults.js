@@ -124,14 +124,27 @@ export const ensureSeededData = async () => {
                     key: "platform_settings",
                     smsUserOnModeration: true,
                     smsUserOnModerationInitialized: true,
+                    requireApprovalForEdits: true,
+                    requireApprovalForEditsInitialized: true,
                 },
             },
             { upsert: true, returnDocument: "after" }
         );
-        if (platformSettings && platformSettings.smsUserOnModerationInitialized !== true) {
-            platformSettings.smsUserOnModeration = true;
-            platformSettings.smsUserOnModerationInitialized = true;
-            await platformSettings.save();
+        if (platformSettings) {
+            let dirty = false;
+            if (platformSettings.smsUserOnModerationInitialized !== true) {
+                platformSettings.smsUserOnModeration = true;
+                platformSettings.smsUserOnModerationInitialized = true;
+                dirty = true;
+            }
+            if (platformSettings.requireApprovalForEditsInitialized !== true) {
+                platformSettings.requireApprovalForEdits = true;
+                platformSettings.requireApprovalForEditsInitialized = true;
+                dirty = true;
+            }
+            if (dirty) {
+                await platformSettings.save();
+            }
         }
 
         // 4. Ensure at least one Super Admin exists if Admin collection is empty (read strictly from backend/.env)
