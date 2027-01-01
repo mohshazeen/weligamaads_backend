@@ -1,5 +1,6 @@
 import Banner from "../models/Banner.js";
 import ActivityLog from "../models/ActivityLog.js";
+import { getPublicCache, setPublicCache, invalidatePublicCache } from "../utils/publicCache.js";
 
 const parseOptionalDate = (d, endOfDay = false) => {
     if (!d) return null;
@@ -33,6 +34,15 @@ const formatBanner = (banner) => {
 
 export const getPublicBanners = async (req, res) => {
     try {
+        const cached = getPublicCache("banners:public");
+        if (cached) {
+            res.setHeader("Cache-Control", "public, max-age=120, s-maxage=300, stale-while-revalidate=600");
+            return res.json({
+                success: true,
+                banners: cached,
+            });
+        }
+
         const now = new Date();
 
         const banners = await Banner.find({
@@ -45,10 +55,13 @@ export const getPublicBanners = async (req, res) => {
             .sort({ sortOrder: 1, createdAt: -1 })
             .lean();
 
+        const formatted = banners.map(formatBanner);
+        setPublicCache("banners:public", formatted, 120_000);
+
         res.setHeader("Cache-Control", "public, max-age=120, s-maxage=300, stale-while-revalidate=600");
         res.json({
             success: true,
-            banners: banners.map(formatBanner),
+            banners: formatted,
         });
     } catch (error) {
         console.error("Get public banners error:", error);
@@ -150,6 +163,7 @@ export const createBanner = async (req, res) => {
             metadata: { bannerId: banner._id },
         }).catch(() => {});
 
+        invalidatePublicCache(["banners"]);
         res.status(201).json({
             success: true,
             message: "Banner created successfully.",
@@ -244,6 +258,7 @@ export const updateBanner = async (req, res) => {
             metadata: { bannerId: banner._id },
         }).catch(() => {});
 
+        invalidatePublicCache(["banners"]);
         res.json({
             success: true,
             message: "Banner updated successfully.",
@@ -275,6 +290,7 @@ export const changeBannerStatus = async (req, res) => {
             metadata: { bannerId: banner._id, status },
         }).catch(() => {});
 
+        invalidatePublicCache(["banners"]);
         res.json({
             success: true,
             message: `Banner ${status.toLowerCase()} successfully.`,
@@ -303,6 +319,7 @@ export const deleteBanner = async (req, res) => {
             metadata: { bannerId: banner._id },
         }).catch(() => {});
 
+        invalidatePublicCache(["banners"]);
         res.json({
             success: true,
             message: "Banner deleted successfully.",

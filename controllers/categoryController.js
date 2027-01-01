@@ -12,6 +12,7 @@ import {
     sanitizeCategoryIcon,
     sortCategoriesWithOtherLast,
 } from "../utils/categoryHelper.js";
+import { getPublicCache, setPublicCache, invalidatePublicCache } from "../utils/publicCache.js";
 
 export { toSlug, escapeRegex, resolveCategoryAndSubCategory };
 
@@ -60,21 +61,32 @@ const parseSubCategoriesInput = (subCategories) => {
 
 export const getPublicCategories = async (req, res) => {
     try {
-        const categories = await Category.find({ status: "ACTIVE" })
-            .sort({ sortOrder: 1, name: 1 })
-            .lean();
+        const cached = getPublicCache("categories:public");
+        if (cached) {
+            res.setHeader("Cache-Control", "public, max-age=60, s-maxage=180, stale-while-revalidate=600");
+            return res.json({
+                success: true,
+                categories: cached,
+                data: cached,
+            });
+        }
 
-        const adCounts = await Ad.aggregate([
-            { $match: { status: { $in: PUBLIC_AD_STATUSES } } },
-            {
-                $group: {
-                    _id: {
-                        cat: { $toLower: { $ifNull: ["$category", ""] } },
-                        categoryId: "$categoryId",
+        const [categories, adCounts] = await Promise.all([
+            Category.find({ status: "ACTIVE" })
+                .sort({ sortOrder: 1, name: 1 })
+                .lean(),
+            Ad.aggregate([
+                { $match: { status: { $in: PUBLIC_AD_STATUSES } } },
+                {
+                    $group: {
+                        _id: {
+                            cat: { $toLower: { $ifNull: ["$category", ""] } },
+                            categoryId: "$categoryId",
+                        },
+                        count: { $sum: 1 },
                     },
-                    count: { $sum: 1 },
                 },
-            },
+            ]),
         ]);
 
         const countById = aggregateCategoryCounts(adCounts, categories);
@@ -94,6 +106,8 @@ export const getPublicCategories = async (req, res) => {
             })
         );
 
+        setPublicCache("categories:public", enriched, 120_000);
+        res.setHeader("Cache-Control", "public, max-age=60, s-maxage=180, stale-while-revalidate=600");
         res.json({
             success: true,
             categories: enriched,
@@ -221,6 +235,7 @@ export const createCategory = async (req, res) => {
             metadata: { categoryId: category._id },
         }).catch(() => {});
 
+        invalidatePublicCache(["categories"]);
         res.status(201).json({ success: true, message: "Category created successfully", category });
     } catch (error) {
         if (error.code === 11000) {
@@ -292,6 +307,7 @@ export const updateCategory = async (req, res) => {
             metadata: { categoryId: category._id },
         }).catch(() => {});
 
+        invalidatePublicCache(["categories"]);
         res.json({ success: true, message: "Category updated successfully", category });
     } catch (error) {
         if (error.code === 11000) {
@@ -320,6 +336,7 @@ export const deleteCategory = async (req, res) => {
                 metadata: { categoryId: category._id },
             }).catch(() => {});
 
+            invalidatePublicCache(["categories"]);
             return res.json({ success: true, message: "Category deactivated successfully", category });
         }
 
@@ -348,6 +365,7 @@ export const deleteCategory = async (req, res) => {
             metadata: { categoryId: category._id, slug: category.slug },
         }).catch(() => {});
 
+        invalidatePublicCache(["categories"]);
         res.json({ success: true, deleted: true, message: "Category deleted successfully" });
     } catch (error) {
         res.status(500).json({ success: false, message: "Failed to delete category" });
@@ -378,6 +396,7 @@ export const getPublicAttributes = async (req, res) => {
             );
         }
 
+        res.setHeader("Cache-Control", "public, max-age=120, s-maxage=300, stale-while-revalidate=600");
         res.json({ success: true, attributes });
     } catch (error) {
         res.status(500).json({ success: false, message: "Failed to load attributes" });
@@ -393,6 +412,7 @@ export const getAdminAttributes = async (req, res) => {
         const attributes = await CategoryAttribute.find(filter)
             .sort({ categorySlug: 1, sortOrder: 1, label: 1 })
             .lean();
+        res.setHeader("Cache-Control", "public, max-age=120, s-maxage=300, stale-while-revalidate=600");
         res.json({ success: true, attributes });
     } catch (error) {
         res.status(500).json({ success: false, message: "Failed to load attributes" });

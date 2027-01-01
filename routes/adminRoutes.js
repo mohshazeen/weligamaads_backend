@@ -47,6 +47,7 @@ import { adminProtect, requirePermission, requireAnyPermission } from "../middle
 import { PERMISSIONS } from "../config/permissions.js";
 import upload from "../middleware/upload.js";
 import { createRateLimiter } from "../middleware/rateLimiter.js";
+import { invalidatePublicCache } from "../utils/publicCache.js";
 
 const adminAuthLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 30, keyPrefix: "admin_auth" });
 const adminOtpLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 15, keyPrefix: "admin_otp" });
@@ -67,6 +68,16 @@ router.post("/reset-password", adminAuthLimiter, resetPassword);
 // PROTECTED ADMIN ROUTES
 // ========================================
 router.use(adminProtect);
+router.use((req, res, next) => {
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
+        res.on("finish", () => {
+            if (res.statusCode < 400) {
+                invalidatePublicCache(["all"]);
+            }
+        });
+    }
+    next();
+});
 
 router.post("/logout-all", logoutAll);
 router.get("/profile", getAdminProfile);

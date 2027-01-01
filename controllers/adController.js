@@ -18,8 +18,31 @@ import {
     buildSubCategoryFilterClause,
     buildCategoryLookupQuery,
 } from "../utils/categoryHelper.js";
+import { getPublicCache, setPublicCache, invalidatePublicCache } from "../utils/publicCache.js";
 
 export const PUBLIC_AD_STATUSES = ["approved", "published", "edit_pending"];
+
+const applyPublicAdQueryOpts = (q, sortOption, { skip, limit } = {}) => {
+    if (q && typeof q.select === "function") {
+        q = q.select("-moderationHistory -moderationNotes");
+    }
+    if (q && typeof q.populate === "function") {
+        q = q.populate("user", "firstName lastName phone area accountType businessName");
+    }
+    if (q && typeof q.sort === "function" && sortOption) {
+        q = q.sort(sortOption);
+    }
+    if (typeof skip === "number" && q && typeof q.skip === "function") {
+        q = q.skip(skip);
+    }
+    if (typeof limit === "number" && q && typeof q.limit === "function") {
+        q = q.limit(limit);
+    }
+    if (q && typeof q.lean === "function") {
+        q = q.lean();
+    }
+    return q;
+};
 
 const safeIncrementViews = async (adId) => {
     try {
@@ -285,6 +308,8 @@ export const createAd = async (req, res) => {
             await notifyAllActiveAdminsAdForReview(ad, { isResubmission: false });
         }
 
+        invalidatePublicCache(["ads"]);
+
         res.status(201).json({
             message: isDraft
                 ? "Your advertisement has been saved as a draft."
@@ -390,6 +415,12 @@ export const getAds = async (req, res) => {
             most_viewed: { views: -1, createdAt: -1 },
         };
         const sortOption = sortMap[sort] || sortMap.newest;
+        const cacheKey = `ads:list:${req.originalUrl || req.url || ""}`;
+        const cachedPayload = getPublicCache(cacheKey);
+        if (cachedPayload) {
+            res.setHeader("Cache-Control", "public, max-age=15, s-maxage=30, stale-while-revalidate=120");
+            return res.json(cachedPayload);
+        }
 
         if (paginated === "true" || page !== undefined) {
             const pageNum = Math.max(Number(page) || 1, 1);
@@ -397,16 +428,11 @@ export const getAds = async (req, res) => {
             const skip = (pageNum - 1) * limitNum;
 
             const [ads, total] = await Promise.all([
-                Ad.find(filter)
-                    .populate("user", "firstName lastName phone area accountType businessName")
-                    .sort(sortOption)
-                    .skip(skip)
-                    .limit(limitNum),
+                applyPublicAdQueryOpts(Ad.find(filter), sortOption, { skip, limit: limitNum }),
                 Ad.countDocuments(filter),
             ]);
 
-            res.setHeader("Cache-Control", "no-store");
-            return res.json({
+            const payload = {
                 success: true,
                 ads,
                 data: ads,
@@ -414,14 +440,17 @@ export const getAds = async (req, res) => {
                 page: pageNum,
                 pages: Math.ceil(total / limitNum),
                 count: ads.length,
-            });
+            };
+            setPublicCache(cacheKey, payload, 30_000);
+            res.setHeader("Cache-Control", "public, max-age=15, s-maxage=30, stale-while-revalidate=120");
+            return res.json(payload);
         }
 
-        const ads = await Ad.find(filter)
-            .populate("user", "firstName lastName phone area accountType businessName")
-            .sort(sortOption);
+        const listLimit = limit !== undefined ? Math.min(Math.max(Number(limit) || 60, 1), 100) : 100;
+        const ads = await applyPublicAdQueryOpts(Ad.find(filter), sortOption, { limit: listLimit });
 
-        res.setHeader("Cache-Control", "no-store");
+        setPublicCache(cacheKey, ads, 30_000);
+        res.setHeader("Cache-Control", "public, max-age=15, s-maxage=30, stale-while-revalidate=120");
         res.json(ads);
     } catch (error) {
         console.error("GET ADS ERROR:", error);
@@ -546,11 +575,18 @@ export const getAdById = async (req, res) => {
         responseObj.categoryInfo = categoryDoc || null;
         if (isAdmin || isOwner) {
             responseObj.revisions = revisions;
+            res.setHeader("Cache-Control", "no-store");
         } else {
             delete responseObj.moderationNotes;
+            delete responseObj.moderationHistory;
+            res.setHeader(
+                "Cache-Control",
+                req.query.noTrack === "true"
+                    ? "public, max-age=20, s-maxage=60, stale-while-revalidate=180"
+                    : "no-store"
+            );
         }
 
-        res.setHeader("Cache-Control", "no-store");
         res.json(responseObj);
     } catch (error) {
         console.error("GET AD BY ID ERROR:", error);
@@ -580,15 +616,15 @@ export const getRelatedAds = async (req, res) => {
             catOr.push({ location: current.location });
         }
 
-        const related = await Ad.find({
+        let relatedQuery = Ad.find({
             _id: { $ne: current._id },
             status: { $in: PUBLIC_AD_STATUSES },
             ...(catOr.length > 0 ? { $or: catOr } : {}),
-        })
-            .populate("user", "firstName lastName phone")
-            .sort({ publishedAt: -1, createdAt: -1 })
-            .limit(8);
+        });
+        relatedQuery = applyPublicAdQueryOpts(relatedQuery, { publishedAt: -1, createdAt: -1 }, { limit: 8 });
+        const related = await relatedQuery;
 
+        res.setHeader("Cache-Control", "public, max-age=30, s-maxage=60, stale-while-revalidate=180");
         res.json(related);
     } catch (error) {
         console.error("GET RELATED ADS ERROR:", error);
@@ -610,6 +646,7 @@ export const deleteAd = async (req, res) => {
         }
 
         await ad.deleteOne();
+        invalidatePublicCache(["ads"]);
 
         await ActivityLog.create({
             action: "AD_DELETED_BY_OWNER",
@@ -937,6 +974,7 @@ export const updateAd = async (req, res) => {
         }
 
         const responseAd = typeof ad.toObject === "function" ? ad.toObject() : { ...ad };
+        invalidatePublicCache(["ads"]);
         res.json({
             ...responseAd,
             sentForReview: movedToReview,
@@ -1000,6 +1038,7 @@ export const submitAdForReview = async (req, res) => {
             isEdit: ["correction_requested", "rejected"].includes(fromStatus),
         });
 
+        invalidatePublicCache(["ads"]);
         res.json({ success: true, message: "Advertisement submitted for review", ad });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
@@ -1009,13 +1048,14 @@ export const submitAdForReview = async (req, res) => {
 // GET ADS BY USER
 export const getAdsByUser = async (req, res) => {
     try {
-        const ads = await Ad.find({
+        let userAdsQuery = Ad.find({
             user: req.params.userId,
             status: { $in: PUBLIC_AD_STATUSES },
-        })
-            .populate("user", "firstName lastName phone area accountType businessName")
-            .sort({ createdAt: -1 });
+        });
+        userAdsQuery = applyPublicAdQueryOpts(userAdsQuery, { createdAt: -1 });
+        const ads = await userAdsQuery;
 
+        res.setHeader("Cache-Control", "public, max-age=30, s-maxage=60, stale-while-revalidate=180");
         res.json(ads);
     } catch (error) {
         res.status(500).json({ message: error.message });

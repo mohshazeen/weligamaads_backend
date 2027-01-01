@@ -16,7 +16,9 @@ import { publicBannerRouter, adminBannerRouter } from "./routes/bannerRoutes.js"
 import { categoryRouter, attributeRouter } from "./routes/categoryRoutes.js";
 import locationRoutes from "./routes/locationRoutes.js";
 import publicExtrasRoutes from "./routes/publicExtrasRoutes.js";
+import { getBootstrapData } from "./controllers/bootstrapController.js";
 import { renderAdSharePage, renderSitemapXml, renderRobotsTxt } from "./controllers/shareController.js";
+import compressionMiddleware from "./middleware/compression.js";
 
 const app = express();
 app.disable("x-powered-by");
@@ -94,6 +96,7 @@ const corsOptions = {
     credentials: true,
 };
 
+app.use(compressionMiddleware);
 app.use(cors(corsOptions));
 app.options("*", cors(corsOptions));
 app.use(express.json({ limit: "10mb" }));
@@ -108,6 +111,7 @@ app.use((req, res, next) => {
 });
 
 // Routes
+app.get("/api/bootstrap", getBootstrapData);
 app.use("/api/auth", authRoutes);
 app.use("/api/ads", adRoutes);
 app.use("/api/banners", publicBannerRouter);

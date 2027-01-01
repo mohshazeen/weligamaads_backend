@@ -1,6 +1,7 @@
 import LocationArea from "../models/LocationArea.js";
 import ActivityLog from "../models/ActivityLog.js";
 import { EXISTING_WELIGAMA_AREAS } from "../config/weligamaAreas.js";
+import { getPublicCache, setPublicCache, invalidatePublicCache } from "../utils/publicCache.js";
 
 const toSlug = (val) =>
     String(val || "")
@@ -11,20 +12,26 @@ const toSlug = (val) =>
 
 export const getPublicLocations = async (req, res) => {
     try {
+        const cached = getPublicCache("locations:public");
+        if (cached) {
+            res.setHeader("Cache-Control", "public, max-age=300, s-maxage=600, stale-while-revalidate=1200");
+            return res.json({
+                success: true,
+                locations: cached,
+            });
+        }
+
         const areas = await LocationArea.find({ status: "ACTIVE" })
             .sort({ sortOrder: 1, name: 1 })
             .lean();
 
-        if (areas.length === 0) {
-            return res.json({
-                success: true,
-                locations: EXISTING_WELIGAMA_AREAS,
-            });
-        }
+        const result = areas.length === 0 ? EXISTING_WELIGAMA_AREAS : areas;
+        setPublicCache("locations:public", result, 300_000);
 
+        res.setHeader("Cache-Control", "public, max-age=300, s-maxage=600, stale-while-revalidate=1200");
         res.json({
             success: true,
-            locations: areas,
+            locations: result,
         });
     } catch (error) {
         res.status(500).json({ success: false, message: "Failed to load locations" });
@@ -72,6 +79,7 @@ export const createLocation = async (req, res) => {
             description: `Added location area: ${location.name}`,
         }).catch(() => {});
 
+        invalidatePublicCache(["locations"]);
         res.status(201).json({ success: true, message: "Location added", location });
     } catch (error) {
         if (error.code === 11000) {
@@ -109,6 +117,7 @@ export const updateLocation = async (req, res) => {
             description: `Updated coordinates/settings for area: ${location.name}`,
         }).catch(() => {});
 
+        invalidatePublicCache(["locations"]);
         res.json({ success: true, message: "Location updated", location });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message || "Failed to update location" });
@@ -127,6 +136,7 @@ export const deleteLocation = async (req, res) => {
         }
 
         await LocationArea.deleteOne({ _id: location._id });
+        invalidatePublicCache(["locations"]);
         res.json({ success: true, message: "Location removed" });
     } catch (error) {
         res.status(500).json({ success: false, message: "Failed to delete location" });

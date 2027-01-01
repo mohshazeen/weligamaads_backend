@@ -4,6 +4,7 @@ import Ad from "../models/Ad.js";
 import Setting from "../models/Setting.js";
 import Notification from "../models/Notification.js";
 import { notifyAdPosterOnStatusUpdate } from "./smsService.js";
+import { invalidatePublicCache } from "./publicCache.js";
 
 const startAutoPublishAds = () => {
     cron.schedule("*/1 * * * *", async () => {
@@ -52,6 +53,7 @@ const startAutoPublishAds = () => {
                     if (notifications.length > 0) {
                         await Notification.insertMany(notifications).catch(() => {});
                     }
+                    invalidatePublicCache(["ads"]);
 
                     await Promise.allSettled(
                         approvedDue.map((ad) =>
@@ -76,6 +78,7 @@ const startAutoPublishAds = () => {
                     }
                 );
                 if (result.modifiedCount > 0) {
+                    invalidatePublicCache(["ads"]);
                     console.log(`[SCHEDULER] ${result.modifiedCount} legacy pending ads auto-approved`);
                 }
             }
