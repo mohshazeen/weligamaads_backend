@@ -26,6 +26,8 @@ export const VALID_CATEGORY_ICON_KEYS = [
     "backpack",
     "globe",
     "shopping-basket",
+    "services",
+    "hardware",
     "box",
     "layers",
     "tag",
@@ -85,7 +87,19 @@ const ICON_KEY_ALIASES = {
     food: "shopping-basket",
     "groceries-food-products": "shopping-basket",
     "groceries & food products": "shopping-basket",
+    services: "services",
+    service: "services",
+    painter: "services",
+    labour: "services",
+    labor: "services",
+    hardware: "hardware",
+    "hardware-items": "hardware",
+    "hardware items": "hardware",
+    bathware: "hardware",
+    tiles: "hardware",
+    metal: "hardware",
     other: "box",
+    others: "box",
     general: "box",
     box: "box",
     package: "box",
@@ -147,7 +161,9 @@ export const sanitizeCategoryIcon = (icon = "", slug = "", name = "") => {
 
     const hint = `${slugLower} ${nameLower}`.trim();
     if (/beauty|cosmetic|skin|makeup|salon|spa|perfume/.test(hint)) return "beauty";
-    if (/part|spare|mechanic|repair|modif|tyre|tire/.test(hint)) return "wrench";
+    if (/part|spare|modif|tyre|tire/.test(hint)) return "wrench";
+    if (/hardware|bathware|tile|metal|steel|plumb|cement|sanitary/.test(hint)) return "hardware";
+    if (/service|painter|labour|labor|mason|plumb|electric|carpenter|weld/.test(hint)) return "services";
     if (/vehicle|car|bike|auto|motor/.test(hint)) return "car";
     if (/property|house|land|villa|shop|real/.test(hint)) return "home";
     if (/electronic|phone|laptop|computer|tv|audio|appliance/.test(hint)) return "device";
@@ -156,7 +172,7 @@ export const sanitizeCategoryIcon = (icon = "", slug = "", name = "") => {
     if (/pet|dog|cat|bird|fish|animal/.test(hint)) return "paw";
     if (/cloth|fashion|apparel|wear|dress/.test(hint)) return "shirt";
     if (/bag|backpack|school/.test(hint)) return "backpack";
-    if (/digital|online|software|course|web|service/.test(hint)) return "globe";
+    if (/digital|online|software|course|web/.test(hint)) return "globe";
     if (/grocer|food|fruit|vegetable|spice|dairy|drink/.test(hint)) return "shopping-basket";
     if (/other|general|misc/.test(hint)) return "box";
 
@@ -166,7 +182,7 @@ export const sanitizeCategoryIcon = (icon = "", slug = "", name = "") => {
 export const isOtherCategory = (cat) => {
     const slug = String(cat?.slug || "").trim().toLowerCase();
     const name = String(cat?.name || "").trim().toLowerCase();
-    return slug === "other" || name === "other";
+    return slug === "other" || name === "other" || slug === "others" || name === "others";
 };
 
 /**

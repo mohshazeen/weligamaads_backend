@@ -50,8 +50,8 @@ export const ensureSeededCategories = async ({ syncExpandedSubCategories = false
             dirty = true;
         }
 
-        // Move legacy "Other" (previously sortOrder 7) to the end and align shifted expanded defaults
-        if (existing.slug === "other" && Number(existing.sortOrder) === 7) {
+        // Move legacy "Other" (previously sortOrder 7 or 13) to the end and align shifted expanded defaults
+        if (existing.slug === "other" && Number(existing.sortOrder) < def.sortOrder) {
             existing.sortOrder = def.sortOrder;
             dirty = true;
         } else if (expandedSlugs.has(existing.slug) && Number(existing.sortOrder) === def.sortOrder + 1) {

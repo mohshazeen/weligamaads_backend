@@ -63,10 +63,10 @@ describe("Expanded Categories & Subcategories System", () => {
         mock.restoreAll();
     });
 
-    it("defines all 7 existing and 6 new main categories with all 78 required subcategories", () => {
+    it("defines all 7 existing and 8 new main categories with all 102 required subcategories", () => {
         assert.equal(EXISTING_DEFAULT_CATEGORIES.length, 7);
-        assert.equal(EXPANDED_CATEGORIES.length, 6);
-        assert.equal(DEFAULT_CATEGORIES.length, 13);
+        assert.equal(EXPANDED_CATEGORIES.length, 8);
+        assert.equal(DEFAULT_CATEGORIES.length, 15);
 
         const expectedCounts = {
             "home-appliances-furniture": 16,
@@ -75,6 +75,8 @@ describe("Expanded Categories & Subcategories System", () => {
             "school-bags-accessories": 9,
             "digital-products-online-services": 13,
             "groceries-food-products": 13,
+            services: 13,
+            "hardware-items": 11,
         };
 
         let totalNewSubs = 0;
@@ -84,7 +86,7 @@ describe("Expanded Categories & Subcategories System", () => {
             assert.equal(cat.subCategories.length, expectedLen, `Unexpected subcategory count for ${slug}`);
             totalNewSubs += cat.subCategories.length;
         }
-        assert.equal(totalNewSubs, 78);
+        assert.equal(totalNewSubs, 102);
     });
 
     it("seeds new categories idempotently while preserving existing categories without duplication", async () => {
@@ -123,14 +125,14 @@ describe("Expanded Categories & Subcategories System", () => {
 
         const firstRun = await ensureSeededCategories({ syncExpandedSubCategories: false });
         assert.equal(firstRun.preserved.length, 7);
-        assert.equal(firstRun.created.length, 6);
-        assert.equal(stored.length, 13);
+        assert.equal(firstRun.created.length, 8);
+        assert.equal(stored.length, 15);
 
-        // Second run must create 0 new categories and preserve all 13
+        // Second run must create 0 new categories and preserve all 15
         const secondRun = await ensureSeededCategories({ syncExpandedSubCategories: false });
         assert.equal(secondRun.created.length, 0);
-        assert.equal(secondRun.preserved.length, 13);
-        assert.equal(stored.length, 13);
+        assert.equal(secondRun.preserved.length, 15);
+        assert.equal(stored.length, 15);
     });
 
     it("validates category-subcategory relationships and rejects mismatched or inactive references", async () => {
@@ -336,7 +338,7 @@ describe("Expanded Categories & Subcategories System", () => {
     it("places Other at the end and avoids sparkles or emoji category icons", () => {
         const lastCategory = DEFAULT_CATEGORIES[DEFAULT_CATEGORIES.length - 1];
         assert.equal(lastCategory.slug, "other");
-        assert.equal(lastCategory.sortOrder, 13);
+        assert.equal(lastCategory.sortOrder, 15);
 
         for (const cat of DEFAULT_CATEGORIES) {
             assert.notEqual(cat.icon, "sparkles");
@@ -390,7 +392,7 @@ describe("Expanded Categories & Subcategories System", () => {
         await ensureSeededCategories({ syncExpandedSubCategories: false });
         assert.equal(saved.find((s) => s.slug === "vehicle")?.icon, "car");
         assert.equal(saved.find((s) => s.slug === "cosmetics-beauty")?.icon, "beauty");
-        assert.equal(saved.find((s) => s.slug === "other")?.sortOrder, 13);
+        assert.equal(saved.find((s) => s.slug === "other")?.sortOrder, 15);
 
         mock.method(Category, "find", () => ({
             sort: () => ({
