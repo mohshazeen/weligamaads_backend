@@ -6,7 +6,7 @@ import ActivityLog from "../models/ActivityLog.js";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { sendOtpSMS } from "../utils/sendOtp.js";
-import { normalizeMobile } from "../utils/smsService.js";
+import { normalizeMobile, notifyAllActiveAdminsNewUser } from "../utils/smsService.js";
 
 const generateOtpCode = () => crypto.randomInt(1000, 10000).toString();
 const hashOTP = (otp) => crypto.createHash("sha256").update(String(otp)).digest("hex");
@@ -296,6 +296,8 @@ export const registerUser = async (req, res) => {
             user: user._id,
             description: `New user registered: ${firstName} ${lastName} (${user.phone})`,
         }).catch(() => {});
+
+        await notifyAllActiveAdminsNewUser(user);
 
         const token = signUserToken(user);
 

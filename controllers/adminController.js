@@ -2241,6 +2241,7 @@ export const getSettings = async (req, res) => {
             {
                 $setOnInsert: {
                     key: "platform_settings",
+                    smsAdminOnNewUser: false,
                     smsUserOnModeration: true,
                     smsUserOnModerationInitialized: true,
                     requireApprovalForEdits: true,
@@ -2275,7 +2276,7 @@ export const updateSettings = async (req, res) => {
     try {
         const allowed = [
             "siteName", "tagline", "supportPhone", "supportEmail", "whatsappSupport",
-            "smsAdminOnNewAd", "smsUserOnModeration", "requireApprovalForEdits",
+            "smsAdminOnNewAd", "smsAdminOnNewUser", "smsUserOnModeration", "requireApprovalForEdits",
             "autoPublishApprovedAds", "autoApproveLegacyPending",
             "mapDefaultLat", "mapDefaultLng", "mapDefaultZoom",
         ];
@@ -2285,6 +2286,9 @@ export const updateSettings = async (req, res) => {
                 update[field] = req.body[field];
             }
         });
+        if (req.body.smsAdminOnNewUser !== undefined) {
+            update.smsAdminOnNewUser = Boolean(req.body.smsAdminOnNewUser);
+        }
         if (req.body.smsUserOnModeration !== undefined) {
             update.smsUserOnModeration = Boolean(req.body.smsUserOnModeration);
             update.smsUserOnModerationInitialized = true;

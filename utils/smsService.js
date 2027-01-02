@@ -88,10 +88,14 @@ export const sendNotifySMS = async (phone, message) => {
  * Fetches normalized unique phone numbers of ALL active admins in the database.
  */
 export const getAllActiveAdminPhones = async () => {
-    const activeAdmins = await Admin.find({ status: "ACTIVE" }).select("name phone mobile");
+    if (!canQueryModel(Admin, "find")) return [];
+    const query = Admin.find({ status: "ACTIVE" });
+    const activeAdmins =
+        typeof query?.select === "function" ? await query.select("name phone mobile") : await query;
     const uniquePhones = new Map();
 
-    for (const admin of activeAdmins) {
+    for (const admin of activeAdmins || []) {
+        if (admin.status && admin.status !== "ACTIVE") continue;
         const rawPhone = admin.phone || admin.mobile;
         if (!rawPhone) continue;
         try {
@@ -114,6 +118,37 @@ const fetchSettingSafely = async () => {
     if (!canQueryModel(Setting, "findOne")) return null;
     const query = Setting.findOne({ key: "platform_settings" });
     return typeof query?.lean === "function" ? await query.lean() : await query;
+};
+
+const isNewUserAdminSmsEnabled = (settings) => Boolean(settings && settings.smsAdminOnNewUser === true);
+
+const dispatchSmsToAllActiveAdmins = async (message, alertLabel = "Admin alert") => {
+    const recipients = await getAllActiveAdminPhones();
+    if (recipients.length === 0) {
+        console.warn("[SMS] No active admins with valid phone numbers found.");
+        return { sent: 0, failed: 0, recipients: [] };
+    }
+
+    const results = await Promise.allSettled(
+        recipients.map((recipient) => sendNotifySMS(recipient.phone, message))
+    );
+
+    let sent = 0;
+    let failed = 0;
+    results.forEach((result, idx) => {
+        if (result.status === "fulfilled") {
+            sent += 1;
+        } else {
+            failed += 1;
+            console.error(
+                `[SMS] Failed sending ${alertLabel} to ${recipients[idx].phone}:`,
+                result.reason?.message || result.reason
+            );
+        }
+    });
+
+    console.log(`[SMS] ${alertLabel} dispatched -> sent: ${sent}, failed: ${failed}`);
+    return { sent, failed, total: recipients.length };
 };
 
 const isPosterModerationSmsDisabled = (settings) => {
@@ -313,12 +348,6 @@ export const notifyAllActiveAdminsAdForReview = async (
             return { sent: 0, failed: 0, skipped: true, reason: "Disabled in settings" };
         }
 
-        const recipients = await getAllActiveAdminPhones();
-        if (recipients.length === 0) {
-            console.warn("[SMS] No active admins with valid phone numbers found.");
-            return { sent: 0, failed: 0, recipients: [] };
-        }
-
         const rawTitle = ad?.title || ad?.propertyType || "New Listing";
         const shortTitle = rawTitle.length > 35 ? `${rawTitle.slice(0, 32)}...` : rawTitle;
         const area = ad?.location ? ` in ${ad.location}` : "";
@@ -328,28 +357,59 @@ export const notifyAllActiveAdminsAdForReview = async (
 
         const message = `WeligamaAds Alert: ${prefix} "${shortTitle}"${category}${area} received for ${reviewPurpose}. Please log in to the admin dashboard to review.`;
 
-        const results = await Promise.allSettled(
-            recipients.map((recipient) => sendNotifySMS(recipient.phone, message))
-        );
-
-        let sent = 0;
-        let failed = 0;
-        results.forEach((result, idx) => {
-            if (result.status === "fulfilled") {
-                sent += 1;
-            } else {
-                failed += 1;
-                console.error(
-                    `[SMS] Failed sending admin alert to ${recipients[idx].phone}:`,
-                    result.reason?.message || result.reason
-                );
-            }
-        });
-
-        console.log(`[SMS] Admin review alert dispatched -> sent: ${sent}, failed: ${failed}`);
-        return { sent, failed, total: recipients.length };
+        return await dispatchSmsToAllActiveAdmins(message, "Admin review alert");
     } catch (err) {
         console.error("[SMS] Unexpected error notifying active admins:", err.message);
+        return { sent: 0, failed: 1, error: err.message };
+    }
+};
+
+export const buildNewUserAdminSmsMessage = (user = {}) => {
+    const fullName =
+        [user?.firstName, user?.lastName]
+            .filter(Boolean)
+            .join(" ")
+            .replace(/\s+/g, " ")
+            .trim() || "User";
+    const shortName = fullName.length > 32 ? `${fullName.slice(0, 29)}...` : fullName;
+    const phone = String(user?.phone || "").replace(/\s+/g, "").trim();
+    const phonePart = phone ? ` (${phone})` : "";
+
+    const isBusiness = user?.accountType === "business";
+    const rawBiz = String(user?.businessName || "").replace(/\s+/g, " ").trim();
+    const shortBiz = rawBiz.length > 26 ? `${rawBiz.slice(0, 23)}...` : rawBiz;
+    const bizPart = isBusiness
+        ? shortBiz
+            ? ` [Business: ${shortBiz}]`
+            : " [Business]"
+        : "";
+
+    const rawArea = String(user?.area || "").replace(/\s+/g, " ").trim();
+    const shortArea = rawArea.length > 24 ? `${rawArea.slice(0, 21)}...` : rawArea;
+    const areaPart = shortArea ? ` from ${shortArea}` : "";
+
+    return `WeligamaAds Alert: New user "${shortName}"${phonePart}${bizPart}${areaPart} registered on WeligamaAds.`;
+};
+
+/**
+ * Sends SMS notification to ALL active admins whenever a new user registers.
+ * Never throws so registration is never blocked by third-party SMS outages.
+ */
+export const notifyAllActiveAdminsNewUser = async (user) => {
+    try {
+        if (!user) {
+            return { sent: 0, failed: 0, skipped: true, reason: "Missing user" };
+        }
+
+        const settings = await fetchSettingSafely();
+        if (!isNewUserAdminSmsEnabled(settings)) {
+            return { sent: 0, failed: 0, skipped: true, reason: "Disabled in settings" };
+        }
+
+        const message = buildNewUserAdminSmsMessage(user);
+        return await dispatchSmsToAllActiveAdmins(message, "New user alert");
+    } catch (err) {
+        console.error("[SMS] Unexpected error notifying active admins on user registration:", err.message);
         return { sent: 0, failed: 1, error: err.message };
     }
 };

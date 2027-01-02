@@ -31,6 +31,10 @@ const settingSchema = new mongoose.Schema(
             type: Boolean,
             default: true,
         },
+        smsAdminOnNewUser: {
+            type: Boolean,
+            default: false,
+        },
         smsUserOnModeration: {
             type: Boolean,
             default: true,
