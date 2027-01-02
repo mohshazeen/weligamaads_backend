@@ -183,12 +183,13 @@ describe("SEO Architecture, Canonical Slugs, Sitemap & Structured Data", () => {
             assert.ok(locs.includes("https://www.weligamaads.lk/ads/weligama/electronics/mobile-phones"));
             assert.ok(locs.includes("https://www.weligamaads.lk/ads/location/kokmaduwa"));
             assert.ok(locs.includes("https://www.weligamaads.lk/ad/iphone-x-kokmaduwa-69dfc530f19b208fd4a0fbb3"));
-            assert.equal(locs.some((u) => u.includes("/admin") || u.includes("/login")), false);
+            assert.equal(locs.some((u) => u.includes("/admin") || u.includes("/login") || u.endsWith("/post-ad")), false);
 
             const robotsRes = makeExpressRes();
             renderRobotsTxt({}, robotsRes);
             assert.match(robotsRes.body, /Sitemap: https:\/\/www\.weligamaads\.lk\/sitemap\.xml/);
             assert.match(robotsRes.body, /Disallow: \/saved/);
+            assert.match(robotsRes.body, /Disallow: \/post-ad/);
         } finally {
             delete mongoose.connection.readyState;
             if (mongoose.connection.readyState !== prevReadyState) {

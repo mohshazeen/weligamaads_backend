@@ -37,7 +37,7 @@ export function invalidatePublicCache(scopes = ["all"]) {
         return;
     }
 
-    const prefixes = new Set(["bootstrap:"]);
+    const prefixes = new Set(["bootstrap:", "sitemap:"]);
     for (const scope of scopeList) {
         prefixes.add(`${scope}:`);
     }

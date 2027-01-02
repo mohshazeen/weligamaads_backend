@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import Ad from "../models/Ad.js";
 import Category from "../models/Category.js";
+import { getPublicCache, setPublicCache } from "../utils/publicCache.js";
 import { PUBLIC_AD_STATUSES } from "../controllers/adController.js";
 import {
     buildCanonicalAdPath,
@@ -97,9 +98,11 @@ export const renderAdSharePage = async (req, res) => {
         return res.status(200).send(html404);
     }
 
-    const title = fetchedAd.propertyType
-        ? `${fetchedAd.propertyType} for ${fetchedAd.purpose === "rent" ? "Rent" : "Sale"} in ${fetchedAd.location || "Weligama"}`
-        : fetchedAd.title || "Advertisement";
+    const loc = String(fetchedAd.location || "Weligama").replace(/\s+/g, " ").trim();
+    const baseDisplayTitle = fetchedAd.propertyType
+        ? `${fetchedAd.propertyType} for ${fetchedAd.purpose === "rent" ? "Rent" : "Sale"}`
+        : String(fetchedAd.title || "Advertisement").replace(/\s+/g, " ").trim();
+    const title = fetchedAd.propertyType ? `${baseDisplayTitle} in ${loc}` : baseDisplayTitle;
 
     const isJob = ["job", "jobs"].includes((fetchedAd.category || "").toLowerCase());
     const isService = ["services", "digital-products-online-services"].includes(
@@ -110,9 +113,8 @@ export const renderAdSharePage = async (req, res) => {
     const hasPrice =
         amount !== undefined && amount !== null && amount !== "" && Number.isFinite(numericAmount) && numericAmount > 0;
     const formattedPrice = hasPrice ? `Rs. ${numericAmount.toLocaleString("en-US")}` : "";
-    const metaTitle = `${title}${formattedPrice ? ` - ${formattedPrice}` : ""} | WeligamaAds`;
+    const metaTitle = `${baseDisplayTitle} - ${loc} | WeligamaAds`;
 
-    const loc = fetchedAd.location || "Weligama";
     const locSlug = slugifySeoSegment(loc) || "weligama";
     const catSlug = slugifySeoSegment(fetchedAd.category || "");
     const categoryHref = catSlug ? `${clientBase}/ads/${locSlug}/${catSlug}` : `${clientBase}/ads`;
@@ -269,6 +271,14 @@ export const renderAdSharePage = async (req, res) => {
 
 export const renderSitemapXml = async (_req, res) => {
     const clientBase = normalizeCanonicalOrigin(process.env.CLIENT_URL);
+    const cacheKey = `sitemap:xml:${clientBase}`;
+    const cachedXml = getPublicCache(cacheKey);
+    if (cachedXml) {
+        res.setHeader("Content-Type", "application/xml; charset=utf-8");
+        res.setHeader("Cache-Control", "public, max-age=300, s-maxage=900, stale-while-revalidate=3600");
+        return res.status(200).send(cachedXml);
+    }
+
     const nowIso = new Date().toISOString();
     const seen = new Set();
     const urls = [];
@@ -281,7 +291,6 @@ export const renderSitemapXml = async (_req, res) => {
     [
         { loc: `${clientBase}/`, changefreq: "hourly", priority: "1.0", lastmod: nowIso },
         { loc: `${clientBase}/ads`, changefreq: "hourly", priority: "0.95", lastmod: nowIso },
-        { loc: `${clientBase}/post-ad`, changefreq: "monthly", priority: "0.8" },
         { loc: `${clientBase}/faq`, changefreq: "monthly", priority: "0.7" },
         { loc: `${clientBase}/contact`, changefreq: "monthly", priority: "0.6" },
         { loc: `${clientBase}/privacy`, changefreq: "yearly", priority: "0.4" },
@@ -362,14 +371,18 @@ ${urls
     .join("\n")}
 </urlset>`;
 
+    if (mongoose.connection.readyState === 1) {
+        setPublicCache(cacheKey, xml, 300_000);
+    }
+
     res.setHeader("Content-Type", "application/xml; charset=utf-8");
-    res.setHeader("Cache-Control", "public, max-age=300, s-maxage=900");
+    res.setHeader("Cache-Control", "public, max-age=300, s-maxage=900, stale-while-revalidate=3600");
     return res.status(200).send(xml);
 };
 
 export const renderRobotsTxt = (_req, res) => {
     const clientBase = normalizeCanonicalOrigin(process.env.CLIENT_URL);
-    const txt = `User-agent: *\nAllow: /\nAllow: /ads\nAllow: /ads/\nAllow: /ad/\nAllow: /user/\nAllow: /faq\nAllow: /contact\nAllow: /privacy\nAllow: /post-ad\nAllow: /sitemap.xml\nDisallow: /admin/\nDisallow: /profile\nDisallow: /my-ads\nDisallow: /edit-ad/\nDisallow: /saved\nDisallow: /favorites\nDisallow: /login\nDisallow: /register\nDisallow: /forgot-password\nDisallow: /chat/\nDisallow: /api/\n\nSitemap: ${clientBase}/sitemap.xml\n`;
+    const txt = `User-agent: *\nAllow: /\nAllow: /ads\nAllow: /ads/\nAllow: /ad/\nAllow: /user/\nAllow: /faq\nAllow: /contact\nAllow: /privacy\nAllow: /sitemap.xml\n\nDisallow: /admin\nDisallow: /admin/\nDisallow: /post-ad\nDisallow: /profile\nDisallow: /my-ads\nDisallow: /edit-ad/\nDisallow: /saved\nDisallow: /favorites\nDisallow: /login\nDisallow: /register\nDisallow: /forgot-password\nDisallow: /chat/\nDisallow: /api/\n\nSitemap: ${clientBase}/sitemap.xml\n`;
     res.setHeader("Content-Type", "text/plain; charset=utf-8");
     res.setHeader("Cache-Control", "public, max-age=3600");
     return res.status(200).send(txt);

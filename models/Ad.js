@@ -257,6 +257,7 @@ const adSchema = new mongoose.Schema(
     { timestamps: true }
 );
 
+adSchema.index({ status: 1, publishedAt: -1, createdAt: -1 });
 adSchema.index({ status: 1, createdAt: -1 });
 adSchema.index({ category: 1, status: 1, createdAt: -1 });
 adSchema.index({ category: 1, subCategory: 1, status: 1, createdAt: -1 });
