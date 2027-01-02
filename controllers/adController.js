@@ -11,6 +11,7 @@ import Setting from "../models/Setting.js";
 import cloudinary from "../config/cloudinary.js";
 import { notifyAllActiveAdminsAdForReview } from "../utils/smsService.js";
 import { findAreaCoordinate } from "../config/weligamaAreas.js";
+import { extractAdObjectId } from "../utils/seoSlug.js";
 import {
     escapeRegex,
     resolveCategoryAndSubCategory,
@@ -338,15 +339,38 @@ export const getAds = async (req, res) => {
         const filter = { status: { $in: PUBLIC_AD_STATUSES } };
 
         if (searchText) {
+            const expandedCore = searchText
+                .replace(/\b(in weligama|in mirissa|in midigama|in ahangama|in matara|for sale|for rent)\b/gi, " ")
+                .replace(/\s+/g, " ")
+                .trim();
+
+            const synonymTerms = [searchText];
+            if (expandedCore && expandedCore !== searchText) {
+                synonymTerms.push(expandedCore);
+            }
+            if (/\belectricals?\b/i.test(searchText)) {
+                synonymTerms.push("electrical", "electronics", "electrician");
+            }
+            if (/\b(house|houses)\b/i.test(searchText)) {
+                synonymTerms.push("villa", "annex");
+            }
+            if (/\bbikes?\b/i.test(searchText)) {
+                synonymTerms.push("motorbike", "scooter");
+            }
+
+            const combinedRegex = [...new Set(synonymTerms)]
+                .filter(Boolean)
+                .map((term) => escapeRegex(term))
+                .join("|");
             const escaped = escapeRegex(searchText);
             const searchOr = [
-                { title: { $regex: escaped, $options: "i" } },
-                { description: { $regex: escaped, $options: "i" } },
+                { title: { $regex: combinedRegex || escaped, $options: "i" } },
+                { description: { $regex: combinedRegex || escaped, $options: "i" } },
                 { brand: { $regex: escaped, $options: "i" } },
                 { model: { $regex: escaped, $options: "i" } },
                 { location: { $regex: escaped, $options: "i" } },
-                { category: { $regex: escaped, $options: "i" } },
-                { subCategory: { $regex: escaped, $options: "i" } },
+                { category: { $regex: combinedRegex || escaped, $options: "i" } },
+                { subCategory: { $regex: combinedRegex || escaped, $options: "i" } },
                 { type: { $regex: `^${escaped}`, $options: "i" } },
                 { propertyType: { $regex: `^${escaped}`, $options: "i" } },
                 { companyName: { $regex: escaped, $options: "i" } },
@@ -357,8 +381,8 @@ export const getAds = async (req, res) => {
                 const matchedCategories = await Category.find({
                     status: "ACTIVE",
                     $or: [
-                        { name: { $regex: escaped, $options: "i" } },
-                        { "subCategories.name": { $regex: escaped, $options: "i" } },
+                        { name: { $regex: combinedRegex || escaped, $options: "i" } },
+                        { "subCategories.name": { $regex: combinedRegex || escaped, $options: "i" } },
                     ],
                 })
                     .select("_id slug")
@@ -461,7 +485,8 @@ export const getAds = async (req, res) => {
 // GET LIVE VIEW COUNT FOR AN AD
 export const getAdViews = async (req, res) => {
     try {
-        const ad = await Ad.findById(req.params.id).select("views status").lean();
+        const adId = extractAdObjectId(req.params.id);
+        const ad = await Ad.findById(adId).select("views status").lean();
         if (!ad) {
             return res.status(404).json({ success: false, message: "Ad not found" });
         }
@@ -481,9 +506,10 @@ export const getAdViews = async (req, res) => {
 // INCREMENT LIVE AD VIEW COUNT ATOMICALLY
 export const incrementAdView = async (req, res) => {
     try {
-        const nextViews = await safeIncrementViews(req.params.id);
+        const adId = extractAdObjectId(req.params.id);
+        const nextViews = await safeIncrementViews(adId);
         if (nextViews === null) {
-            const exists = await Ad.findById(req.params.id).select("views status").lean();
+            const exists = await Ad.findById(adId).select("views status").lean();
             if (!exists) {
                 return res.status(404).json({ success: false, message: "Ad not found" });
             }
@@ -503,7 +529,8 @@ export const incrementAdView = async (req, res) => {
 // GET SINGLE AD
 export const getAdById = async (req, res) => {
     try {
-        const ad = await Ad.findById(req.params.id)
+        const adId = extractAdObjectId(req.params.id);
+        const ad = await Ad.findById(adId)
             .populate("user", "firstName lastName phone area accountType businessName businessDescription profileImage createdAt");
 
         if (!ad) {
