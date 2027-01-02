@@ -64,6 +64,54 @@ const adminSchema = new mongoose.Schema(
             type: Boolean,
             default: true,
         },
+        totpEnabled: {
+            type: Boolean,
+            default: false,
+        },
+        totpSecret: {
+            type: String,
+            default: null,
+            select: false,
+        },
+        totpPendingSecret: {
+            type: String,
+            default: null,
+            select: false,
+        },
+        totpPendingCreatedAt: {
+            type: Date,
+            default: null,
+            select: false,
+        },
+        totpVerifiedAt: {
+            type: Date,
+            default: null,
+        },
+        totpLastUsedStep: {
+            type: Number,
+            default: null,
+            select: false,
+        },
+        totpFailedAttempts: {
+            type: Number,
+            default: 0,
+            select: false,
+        },
+        totpLockedUntil: {
+            type: Date,
+            default: null,
+            select: false,
+        },
+        totpBackupCodes: {
+            type: [
+                {
+                    codeHash: { type: String, required: true },
+                    usedAt: { type: Date, default: null },
+                },
+            ],
+            default: [],
+            select: false,
+        },
         lastLoginAt: {
             type: Date,
             default: null,

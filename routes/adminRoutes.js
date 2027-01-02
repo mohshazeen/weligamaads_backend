@@ -1,20 +1,25 @@
 import express from "express";
 import {
     login,
-    verifyLoginOTP,
-    resendLoginOTP,
+    verifyLogin2FA,
+    completeLogin2FASetup,
     forgotPassword,
     verifyResetOTP,
     resetPassword,
     logoutAll,
     getAdminProfile,
     updateAdminProfile,
+    getAdmin2FAStatus,
+    initAdmin2FASetup,
+    verifyAdmin2FASetup,
+    regenerateAdminBackupCodes,
     changeAdminPassword,
     getPermissionsMeta,
     getAdminStaff,
     createAdminStaff,
     updateAdminStaff,
     changeAdminStaffStatus,
+    resetStaff2FA,
     deleteAdminStaff,
     getUsers,
     getUser,
@@ -58,8 +63,8 @@ const router = express.Router();
 // PUBLIC ADMIN AUTH
 // ========================================
 router.post("/login", adminAuthLimiter, login);
-router.post("/verify-login-otp", adminAuthLimiter, verifyLoginOTP);
-router.post("/resend-login-otp", adminOtpLimiter, resendLoginOTP);
+router.post("/2fa/verify-login", adminAuthLimiter, verifyLogin2FA);
+router.post("/2fa/setup-login", adminAuthLimiter, completeLogin2FASetup);
 router.post("/forgot-password", adminOtpLimiter, forgotPassword);
 router.post("/verify-reset-otp", adminAuthLimiter, verifyResetOTP);
 router.post("/reset-password", adminAuthLimiter, resetPassword);
@@ -82,6 +87,10 @@ router.use((req, res, next) => {
 router.post("/logout-all", logoutAll);
 router.get("/profile", getAdminProfile);
 router.put("/profile", updateAdminProfile);
+router.get("/2fa/status", getAdmin2FAStatus);
+router.post("/2fa/setup/init", adminAuthLimiter, initAdmin2FASetup);
+router.post("/2fa/setup/verify", adminAuthLimiter, verifyAdmin2FASetup);
+router.post("/2fa/backup-codes/regenerate", adminAuthLimiter, regenerateAdminBackupCodes);
 router.put("/change-password", changeAdminPassword);
 
 // Permissions Metadata & Staff Roles Management
@@ -90,6 +99,7 @@ router.get("/staff", requirePermission(PERMISSIONS.MANAGE_ADMINS), getAdminStaff
 router.post("/staff", requirePermission(PERMISSIONS.MANAGE_ADMINS), createAdminStaff);
 router.put("/staff/:id", requirePermission(PERMISSIONS.MANAGE_ADMINS), updateAdminStaff);
 router.patch("/staff/:id/status", requirePermission(PERMISSIONS.MANAGE_ADMINS), changeAdminStaffStatus);
+router.post("/staff/:id/reset-2fa", requirePermission(PERMISSIONS.MANAGE_ADMINS), resetStaff2FA);
 router.delete("/staff/:id", requirePermission(PERMISSIONS.MANAGE_ADMINS), deleteAdminStaff);
 
 // User Management

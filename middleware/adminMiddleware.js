@@ -50,8 +50,8 @@ export const adminProtect = async (req, res, next) => {
                     sessionInvalidated: true,
                 });
             }
-        } else if (decoded.id) {
-            // Backward compatibility for any existing User account elevated to admin role
+        } else if (!decoded.type && decoded.id && process.env.ADMIN_2FA_ENABLED === "false") {
+            // Backward compatibility for legacy User account elevated to admin role (only when 2FA is explicitly disabled)
             const legacyUser = await User.findById(decoded.id).select("-password");
             if (legacyUser && ADMIN_USER_ROLES.includes(String(legacyUser.role || "").toUpperCase())) {
                 if (legacyUser.status === "SUSPENDED") {

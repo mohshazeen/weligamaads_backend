@@ -32,6 +32,18 @@ import {
     buildSubCategoryFilterClause,
 } from "../utils/categoryHelper.js";
 
+import {
+    generateTotpSecret,
+    formatManualTotpKey,
+    verifyTotpCode,
+    buildOtpAuthUrl,
+    generateQrDataUrl,
+    encryptTotpSecret,
+    decryptTotpSecret,
+    generateBackupCodes,
+    verifyAndConsumeBackupCode,
+} from "../utils/totpService.js";
+
 const generateAdminToken = (admin) => {
     return jwt.sign(
         {
@@ -41,8 +53,46 @@ const generateAdminToken = (admin) => {
             tokenVersion: Number(admin.tokenVersion || 0),
         },
         process.env.JWT_SECRET,
-        { expiresIn: process.env.ADMIN_JWT_EXPIRES_IN || "1d" }
+        { algorithm: "HS256", expiresIn: process.env.ADMIN_JWT_EXPIRES_IN || "1d" }
     );
+};
+
+const generateAdmin2FAChallengeToken = (admin, type = "ADMIN_2FA_VERIFY") => {
+    if (!process.env.JWT_SECRET) {
+        throw new Error("Server authentication configuration error");
+    }
+    return jwt.sign(
+        {
+            id: admin._id,
+            type,
+            role: admin.role,
+            tokenVersion: Number(admin.tokenVersion || 0),
+        },
+        process.env.JWT_SECRET,
+        { algorithm: "HS256", expiresIn: type === "ADMIN_2FA_SETUP" ? "15m" : "10m" }
+    );
+};
+
+const createPendingTotpSetup = async (admin) => {
+    const secret = generateTotpSecret();
+    const accountName = admin.email || admin.phone || admin.mobile || admin.name || "Admin";
+    const otpauthUrl = buildOtpAuthUrl({
+        secret,
+        accountName,
+        issuer: "WeligamaAds",
+    });
+    const qrCodeDataUrl = await generateQrDataUrl(otpauthUrl);
+
+    admin.totpPendingSecret = encryptTotpSecret(secret);
+    admin.totpPendingCreatedAt = new Date();
+    await admin.save();
+
+    return {
+        qrCodeDataUrl,
+        manualEntryKey: formatManualTotpKey(secret),
+        issuer: "WeligamaAds",
+        accountLabel: accountName,
+    };
 };
 
 const generateOTP = () => crypto.randomInt(100000, 1000000).toString();
@@ -60,7 +110,9 @@ const formatAdminResponse = (admin) => ({
     permissions: resolveAdminPermissions(admin),
     useCustomPermissions: Boolean(admin.useCustomPermissions),
     status: admin.status,
-    requireOtp: Boolean(admin.requireOtp),
+    totpEnabled: Boolean(admin.totpEnabled),
+    totpVerifiedAt: admin.totpVerifiedAt || null,
+    twoFactorMethod: admin.totpEnabled ? "GOOGLE_AUTHENTICATOR" : "SETUP_REQUIRED",
     lastLoginAt: admin.lastLoginAt || null,
 });
 
@@ -142,8 +194,8 @@ export const login = async (req, res) => {
             await connectDB().catch(() => {});
         }
 
-        const rawIdentifier = req.body.identifier || req.body.email || req.body.phone || "";
-        const { password } = req.body;
+        const rawIdentifier = req.body?.identifier || req.body?.email || req.body?.phone || "";
+        const password = typeof req.body?.password === "string" ? req.body.password : "";
 
         if (!String(rawIdentifier).trim() || !password) {
             return res.status(400).json({
@@ -154,7 +206,9 @@ export const login = async (req, res) => {
 
         const { identifier, lower, phoneNormalized, query } = buildIdentifierQuery(rawIdentifier);
 
-        const admin = await Admin.findOne(query).select("+password");
+        const admin = await Admin.findOne(query).select(
+            "+password +totpSecret +totpPendingSecret +totpPendingCreatedAt +totpLastUsedStep +totpFailedAttempts +totpLockedUntil"
+        );
 
         if (!admin) {
             // Backward compatibility: check legacy User account with elevated admin role
@@ -163,7 +217,7 @@ export const login = async (req, res) => {
                 role: { $in: ["SUPER_ADMIN", "ADMIN", "MODERATOR", "AD_MANAGER"] },
             });
 
-            // Never permit legacy User collection rows to bypass SMS OTP 2FA when 2FA is active
+            // Never permit legacy User collection rows to bypass 2FA when 2FA is active
             if (legacyUser && legacyUser.password && process.env.ADMIN_2FA_ENABLED === "false") {
                 if (legacyUser.status === "SUSPENDED") {
                     return res.status(403).json({ success: false, message: "Account is suspended" });
@@ -218,25 +272,54 @@ export const login = async (req, res) => {
             });
         }
 
-        // Admin login requires SMS OTP verification whenever ADMIN_2FA_ENABLED is not explicitly "false"
-        const requireOtp = process.env.ADMIN_2FA_ENABLED !== "false";
-        const contactPhone = admin.phone || admin.mobile;
-        if (requireOtp && contactPhone) {
-            const otpMeta = await createAdminOTP(
-                contactPhone,
-                "ADMIN_LOGIN",
-                "Your WeligamaAds admin login OTP is",
-                { reuseRecentOnCooldown: true }
-            );
+        // Enforce Google Authenticator 2FA whenever ADMIN_2FA_ENABLED is not explicitly "false"
+        // or whenever the admin account already has Google Authenticator linked.
+        const require2FA = process.env.ADMIN_2FA_ENABLED !== "false" || Boolean(admin.totpEnabled);
+        if (require2FA) {
+            if (admin.totpLockedUntil && new Date(admin.totpLockedUntil) > new Date()) {
+                const waitSeconds = Math.max(
+                    1,
+                    Math.ceil((new Date(admin.totpLockedUntil).getTime() - Date.now()) / 1000)
+                );
+                return res.status(429).json({
+                    success: false,
+                    message: `Too many invalid authenticator attempts. Try again in ${waitSeconds} seconds.`,
+                });
+            }
+
+            if (admin.totpEnabled && admin.totpSecret) {
+                const challengeToken = generateAdmin2FAChallengeToken(admin, "ADMIN_2FA_VERIFY");
+                return res.json({
+                    success: true,
+                    requires2FA: true,
+                    twoFactorMethod: "GOOGLE_AUTHENTICATOR",
+                    challengeToken,
+                    admin: {
+                        id: admin._id,
+                        name: admin.name,
+                        role: admin.role,
+                        roleLabel: ROLE_LABELS[admin.role] || admin.role,
+                    },
+                    message: "Enter the 6-digit code from Google Authenticator.",
+                });
+            }
+
+            // Admin/Super Admin has not linked Google Authenticator yet -> initiate setup on login
+            const setupPayload = await createPendingTotpSetup(admin);
+            const challengeToken = generateAdmin2FAChallengeToken(admin, "ADMIN_2FA_SETUP");
             return res.json({
                 success: true,
-                requiresOTP: true,
-                cooldownSeconds: otpMeta.cooldownSeconds,
-                message: otpMeta.reused
-                    ? "Enter the 6-digit OTP already sent to your registered mobile number."
-                    : "Password verified. OTP sent to your registered mobile number.",
-                adminId: admin._id,
-                mobile: maskPhoneNumber(contactPhone),
+                requires2FASetup: true,
+                twoFactorMethod: "GOOGLE_AUTHENTICATOR",
+                challengeToken,
+                ...setupPayload,
+                admin: {
+                    id: admin._id,
+                    name: admin.name,
+                    role: admin.role,
+                    roleLabel: ROLE_LABELS[admin.role] || admin.role,
+                },
+                message: "Link Google Authenticator to your account to complete sign-in.",
             });
         }
 
@@ -273,104 +356,288 @@ export const login = async (req, res) => {
     }
 };
 
-export const verifyLoginOTP = async (req, res) => {
+export const verifyLogin2FA = async (req, res) => {
     try {
         if (mongoose.connection.readyState !== 1 && process.env.MONGO_URI) {
             await connectDB().catch(() => {});
         }
 
-        const { adminId, otp } = req.body;
-        if (!adminId || !otp) {
-            return res.status(400).json({ success: false, message: "Admin ID and OTP are required" });
+        const challengeToken = typeof req.body?.challengeToken === "string" ? req.body.challengeToken.trim() : "";
+        const code =
+            typeof req.body?.code === "string" || typeof req.body?.code === "number"
+                ? String(req.body.code).trim()
+                : "";
+        if (!challengeToken || !code) {
+            return res.status(400).json({
+                success: false,
+                message: "Verification challenge and authenticator code are required",
+            });
         }
 
-        const admin = await Admin.findById(adminId);
+        let decoded;
+        try {
+            decoded = jwt.verify(challengeToken, process.env.JWT_SECRET, { algorithms: ["HS256"] });
+        } catch {
+            return res.status(401).json({
+                success: false,
+                message: "2FA session expired. Please sign in with your password again.",
+            });
+        }
+
+        if (decoded?.type !== "ADMIN_2FA_VERIFY" || !decoded?.id) {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid 2FA verification token",
+            });
+        }
+
+        const admin = await Admin.findById(decoded.id).select(
+            "+totpSecret +totpLastUsedStep +totpFailedAttempts +totpLockedUntil +totpBackupCodes"
+        );
         if (!admin || admin.status !== "ACTIVE") {
             return res.status(403).json({ success: false, message: "Admin account unavailable" });
         }
 
-        const normalizedMobile = normalizeMobile(admin.phone || admin.mobile);
-        const otpRecord = await OTP.findOne({
-            mobile: normalizedMobile,
-            purpose: "ADMIN_LOGIN",
-            verified: false,
-        }).sort({ createdAt: -1 });
-
-        if (!otpRecord || otpRecord.expiresAt < new Date()) {
-            if (otpRecord) await OTP.deleteOne({ _id: otpRecord._id });
-            return res.status(400).json({ success: false, message: "OTP expired or not found" });
+        if (Number(decoded.tokenVersion || 0) !== Number(admin.tokenVersion || 0)) {
+            return res.status(401).json({
+                success: false,
+                message: "Session invalidated. Please sign in again.",
+            });
         }
 
-        if (otpRecord.attempts >= 5) {
-            await OTP.deleteOne({ _id: otpRecord._id });
-            return res.status(429).json({ success: false, message: "Too many invalid attempts" });
+        if (!admin.totpEnabled || !admin.totpSecret) {
+            return res.status(400).json({
+                success: false,
+                message: "Google Authenticator is not linked for this account yet",
+            });
         }
 
-        if (hashOTP(String(otp).trim()) !== otpRecord.otpHash) {
-            otpRecord.attempts += 1;
-            await otpRecord.save();
-            return res.status(400).json({ success: false, message: "Invalid OTP" });
+        if (admin.totpLockedUntil && new Date(admin.totpLockedUntil) > new Date()) {
+            const waitSeconds = Math.max(
+                1,
+                Math.ceil((new Date(admin.totpLockedUntil).getTime() - Date.now()) / 1000)
+            );
+            return res.status(429).json({
+                success: false,
+                message: `Too many invalid authenticator codes. Try again in ${waitSeconds} seconds.`,
+            });
         }
 
-        await OTP.deleteOne({ _id: otpRecord._id });
+        const plainSecret = decryptTotpSecret(admin.totpSecret);
+        const totpResult = verifyTotpCode(plainSecret, code, {
+            window: 1,
+            lastUsedStep: admin.totpLastUsedStep,
+        });
+
+        if (totpResult.valid) {
+            admin.totpLastUsedStep = totpResult.step;
+            admin.totpFailedAttempts = 0;
+            admin.totpLockedUntil = null;
+            admin.lastLoginAt = new Date();
+            await admin.save();
+
+            const token = generateAdminToken(admin);
+            const adminData = formatAdminResponse(admin);
+
+            await ActivityLog.create({
+                action: "ADMIN_LOGIN",
+                actorType: "ADMIN",
+                admin: admin._id,
+                description: `Admin logged in via Google Authenticator 2FA: ${admin.email || admin.phone} (${admin.role})`,
+            }).catch(() => {});
+
+            return res.json({
+                success: true,
+                message: "Admin login successful",
+                token,
+                admin: adminData,
+            });
+        }
+
+        const backupResult = verifyAndConsumeBackupCode(admin.totpBackupCodes || [], code);
+        if (backupResult.valid) {
+            admin.markModified("totpBackupCodes");
+            admin.totpFailedAttempts = 0;
+            admin.totpLockedUntil = null;
+            admin.lastLoginAt = new Date();
+            await admin.save();
+
+            const token = generateAdminToken(admin);
+            const adminData = formatAdminResponse(admin);
+
+            await ActivityLog.create({
+                action: "ADMIN_LOGIN",
+                actorType: "ADMIN",
+                admin: admin._id,
+                description: `Admin logged in via 2FA recovery code: ${admin.email || admin.phone} (${admin.role})`,
+            }).catch(() => {});
+
+            return res.json({
+                success: true,
+                usedBackupCode: true,
+                remainingBackupCodes: backupResult.remainingCount,
+                message: "Admin login successful using recovery code",
+                token,
+                admin: adminData,
+            });
+        }
+
+        admin.totpFailedAttempts = Number(admin.totpFailedAttempts || 0) + 1;
+        if (admin.totpFailedAttempts >= 5) {
+            admin.totpLockedUntil = new Date(Date.now() + 5 * 60 * 1000);
+            admin.totpFailedAttempts = 0;
+            await admin.save();
+            return res.status(429).json({
+                success: false,
+                message: "Too many invalid authenticator codes. Please wait 5 minutes before trying again.",
+            });
+        }
+        await admin.save();
+
+        return res.status(400).json({
+            success: false,
+            message: totpResult.replayed
+                ? "This code has already been used. Wait for the next 6-digit code in Google Authenticator."
+                : "Invalid Google Authenticator code",
+        });
+    } catch (error) {
+        console.error("Verify login 2FA error:", error);
+        res.status(500).json({ success: false, message: "2FA verification failed" });
+    }
+};
+
+export const completeLogin2FASetup = async (req, res) => {
+    try {
+        if (mongoose.connection.readyState !== 1 && process.env.MONGO_URI) {
+            await connectDB().catch(() => {});
+        }
+
+        const challengeToken = typeof req.body?.challengeToken === "string" ? req.body.challengeToken.trim() : "";
+        const code =
+            typeof req.body?.code === "string" || typeof req.body?.code === "number"
+                ? String(req.body.code).trim()
+                : "";
+        if (!challengeToken || !code) {
+            return res.status(400).json({
+                success: false,
+                message: "Setup challenge and 6-digit Google Authenticator code are required",
+            });
+        }
+
+        let decoded;
+        try {
+            decoded = jwt.verify(challengeToken, process.env.JWT_SECRET, { algorithms: ["HS256"] });
+        } catch {
+            return res.status(401).json({
+                success: false,
+                message: "2FA setup session expired. Please sign in with your password again.",
+            });
+        }
+
+        if (decoded?.type !== "ADMIN_2FA_SETUP" || !decoded?.id) {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid 2FA setup token",
+            });
+        }
+
+        const admin = await Admin.findById(decoded.id).select(
+            "+totpPendingSecret +totpPendingCreatedAt +totpFailedAttempts +totpLockedUntil +totpBackupCodes"
+        );
+        if (!admin || admin.status !== "ACTIVE") {
+            return res.status(403).json({ success: false, message: "Admin account unavailable" });
+        }
+
+        if (Number(decoded.tokenVersion || 0) !== Number(admin.tokenVersion || 0)) {
+            return res.status(401).json({
+                success: false,
+                message: "Session invalidated. Please sign in again.",
+            });
+        }
+
+        if (admin.totpLockedUntil && new Date(admin.totpLockedUntil) > new Date()) {
+            const waitSeconds = Math.max(
+                1,
+                Math.ceil((new Date(admin.totpLockedUntil).getTime() - Date.now()) / 1000)
+            );
+            return res.status(429).json({
+                success: false,
+                message: `Too many invalid attempts. Try again in ${waitSeconds} seconds.`,
+            });
+        }
+
+        const pendingAgeMs = admin.totpPendingCreatedAt
+            ? Date.now() - new Date(admin.totpPendingCreatedAt).getTime()
+            : Infinity;
+        if (!admin.totpPendingSecret || pendingAgeMs > 15 * 60 * 1000) {
+            return res.status(400).json({
+                success: false,
+                message: "2FA setup QR expired. Please sign in again to generate a fresh QR code.",
+            });
+        }
+
+        const pendingSecret = decryptTotpSecret(admin.totpPendingSecret);
+        const totpResult = verifyTotpCode(pendingSecret, code, { window: 1 });
+        if (!totpResult.valid) {
+            admin.totpFailedAttempts = Number(admin.totpFailedAttempts || 0) + 1;
+            if (admin.totpFailedAttempts >= 5) {
+                admin.totpLockedUntil = new Date(Date.now() + 5 * 60 * 1000);
+                admin.totpFailedAttempts = 0;
+                await admin.save();
+                return res.status(429).json({
+                    success: false,
+                    message: "Too many invalid attempts. Please wait 5 minutes and try again.",
+                });
+            }
+            await admin.save();
+            return res.status(400).json({
+                success: false,
+                message: "Invalid 6-digit code. Enter the current code shown in Google Authenticator.",
+            });
+        }
+
+        const { plainCodes, storedEntries } = generateBackupCodes(8);
+        admin.totpSecret = admin.totpPendingSecret;
+        admin.totpPendingSecret = null;
+        admin.totpPendingCreatedAt = null;
+        admin.totpEnabled = true;
+        admin.totpVerifiedAt = new Date();
+        admin.totpLastUsedStep = totpResult.step;
+        admin.totpFailedAttempts = 0;
+        admin.totpLockedUntil = null;
+        admin.totpBackupCodes = storedEntries;
+        admin.requireOtp = true;
         admin.lastLoginAt = new Date();
         await admin.save();
 
         const token = generateAdminToken(admin);
         const adminData = formatAdminResponse(admin);
 
-        await ActivityLog.create({
-            action: "ADMIN_LOGIN",
-            actorType: "ADMIN",
-            admin: admin._id,
-            description: `Admin logged in via OTP verification: ${admin.email || admin.phone}`,
-        }).catch(() => {});
+        await Promise.all([
+            ActivityLog.create({
+                action: "ADMIN_2FA_ENABLED",
+                actorType: "ADMIN",
+                admin: admin._id,
+                description: `Linked Google Authenticator 2FA for ${admin.email || admin.phone} (${admin.role})`,
+            }).catch(() => {}),
+            ActivityLog.create({
+                action: "ADMIN_LOGIN",
+                actorType: "ADMIN",
+                admin: admin._id,
+                description: `Admin logged in after linking Google Authenticator: ${admin.email || admin.phone}`,
+            }).catch(() => {}),
+        ]);
 
-        res.json({ success: true, message: "Admin login successful", token, admin: adminData });
-    } catch (error) {
-        console.error("Verify login OTP error:", error);
-        res.status(500).json({ success: false, message: "OTP verification failed" });
-    }
-};
-
-export const resendLoginOTP = async (req, res) => {
-    try {
-        if (mongoose.connection.readyState !== 1 && process.env.MONGO_URI) {
-            await connectDB().catch(() => {});
-        }
-
-        const { adminId } = req.body;
-        if (!adminId) {
-            return res.status(400).json({ success: false, message: "Admin ID is required" });
-        }
-
-        const admin = await Admin.findById(adminId);
-        if (!admin || admin.status !== "ACTIVE") {
-            return res.status(403).json({ success: false, message: "Admin account unavailable" });
-        }
-
-        const contactPhone = admin.phone || admin.mobile;
-        if (!contactPhone) {
-            return res.status(400).json({ success: false, message: "No mobile number configured for admin" });
-        }
-
-        const otpMeta = await createAdminOTP(
-            contactPhone,
-            "ADMIN_LOGIN",
-            "Your WeligamaAds admin login OTP is"
-        );
-
-        res.json({
+        return res.json({
             success: true,
-            cooldownSeconds: otpMeta.cooldownSeconds,
-            message: "A fresh 6-digit OTP has been sent to your registered mobile.",
-            mobile: maskPhoneNumber(contactPhone),
+            message: "Google Authenticator linked successfully.",
+            token,
+            admin: adminData,
+            backupCodes: plainCodes,
         });
     } catch (error) {
-        res.status(error.statusCode || 500).json({
-            success: false,
-            message: error.message || "Unable to resend OTP",
-        });
+        console.error("Complete login 2FA setup error:", error);
+        res.status(500).json({ success: false, message: "Failed to link Google Authenticator" });
     }
 };
 
@@ -506,7 +773,7 @@ export const updateAdminProfile = async (req, res) => {
         const admin = await Admin.findById(req.admin._id);
         if (!admin) return res.status(404).json({ success: false, message: "Admin not found" });
 
-        const { name, email, phone, mobile, requireOtp } = req.body;
+        const { name, email, phone, mobile } = req.body;
         if (name !== undefined) admin.name = name.trim();
         if (email !== undefined) {
             const cleanEmail = email.trim().toLowerCase();
@@ -517,7 +784,6 @@ export const updateAdminProfile = async (req, res) => {
             admin.phone = nextPhone;
             admin.mobile = nextPhone;
         }
-        if (requireOtp !== undefined) admin.requireOtp = Boolean(requireOtp);
 
         await admin.save();
 
@@ -531,6 +797,196 @@ export const updateAdminProfile = async (req, res) => {
             return res.status(409).json({ success: false, message: "Email or phone is already used by another admin" });
         }
         res.status(500).json({ success: false, message: error.message || "Failed to update profile" });
+    }
+};
+
+export const getAdmin2FAStatus = async (req, res) => {
+    try {
+        if (req.admin.isLegacyUserAdmin) {
+            return res.json({
+                success: true,
+                totpEnabled: false,
+                totpVerifiedAt: null,
+                remainingBackupCodes: 0,
+                enforced: process.env.ADMIN_2FA_ENABLED !== "false",
+            });
+        }
+
+        const admin = await Admin.findById(req.admin._id).select("+totpBackupCodes");
+        if (!admin) return res.status(404).json({ success: false, message: "Admin not found" });
+
+        const remainingBackupCodes = (admin.totpBackupCodes || []).filter((c) => c && !c.usedAt).length;
+        return res.json({
+            success: true,
+            totpEnabled: Boolean(admin.totpEnabled),
+            totpVerifiedAt: admin.totpVerifiedAt || null,
+            remainingBackupCodes,
+            enforced: process.env.ADMIN_2FA_ENABLED !== "false",
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to load 2FA status" });
+    }
+};
+
+export const initAdmin2FASetup = async (req, res) => {
+    try {
+        if (req.admin.isLegacyUserAdmin) {
+            return res.status(400).json({
+                success: false,
+                message: "Legacy user admin accounts cannot configure Google Authenticator here",
+            });
+        }
+
+        const currentPassword = typeof req.body?.currentPassword === "string" ? req.body.currentPassword : "";
+        if (!currentPassword) {
+            return res.status(400).json({
+                success: false,
+                message: "Current password is required to configure Google Authenticator",
+            });
+        }
+
+        const admin = await Admin.findById(req.admin._id).select(
+            "+password +totpPendingSecret +totpPendingCreatedAt"
+        );
+        if (!admin) return res.status(404).json({ success: false, message: "Admin not found" });
+
+        const match = await admin.matchPassword(currentPassword);
+        if (!match) {
+            return res.status(400).json({ success: false, message: "Current password is incorrect" });
+        }
+
+        const setupPayload = await createPendingTotpSetup(admin);
+        return res.json({
+            success: true,
+            ...setupPayload,
+            message: "Scan the QR code in Google Authenticator and enter the 6-digit code to confirm.",
+        });
+    } catch (error) {
+        console.error("Init 2FA setup error:", error);
+        res.status(500).json({ success: false, message: "Failed to initialize Google Authenticator setup" });
+    }
+};
+
+export const verifyAdmin2FASetup = async (req, res) => {
+    try {
+        if (req.admin.isLegacyUserAdmin) {
+            return res.status(400).json({
+                success: false,
+                message: "Legacy user admin accounts cannot configure Google Authenticator here",
+            });
+        }
+
+        const code =
+            typeof req.body?.code === "string" || typeof req.body?.code === "number"
+                ? String(req.body.code).trim()
+                : "";
+        if (!code) {
+            return res.status(400).json({
+                success: false,
+                message: "6-digit Google Authenticator code is required",
+            });
+        }
+
+        const admin = await Admin.findById(req.admin._id).select(
+            "+totpPendingSecret +totpPendingCreatedAt +totpBackupCodes"
+        );
+        if (!admin) return res.status(404).json({ success: false, message: "Admin not found" });
+
+        const pendingAgeMs = admin.totpPendingCreatedAt
+            ? Date.now() - new Date(admin.totpPendingCreatedAt).getTime()
+            : Infinity;
+        if (!admin.totpPendingSecret || pendingAgeMs > 15 * 60 * 1000) {
+            return res.status(400).json({
+                success: false,
+                message: "2FA setup session expired. Please generate a fresh QR code.",
+            });
+        }
+
+        const pendingSecret = decryptTotpSecret(admin.totpPendingSecret);
+        const totpResult = verifyTotpCode(pendingSecret, code, { window: 1 });
+        if (!totpResult.valid) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid 6-digit code. Enter the current code shown in Google Authenticator.",
+            });
+        }
+
+        const { plainCodes, storedEntries } = generateBackupCodes(8);
+        const wasAlreadyEnabled = Boolean(admin.totpEnabled);
+
+        admin.totpSecret = admin.totpPendingSecret;
+        admin.totpPendingSecret = null;
+        admin.totpPendingCreatedAt = null;
+        admin.totpEnabled = true;
+        admin.totpVerifiedAt = new Date();
+        admin.totpLastUsedStep = totpResult.step;
+        admin.totpFailedAttempts = 0;
+        admin.totpLockedUntil = null;
+        admin.totpBackupCodes = storedEntries;
+        admin.requireOtp = true;
+        await admin.save();
+
+        await ActivityLog.create({
+            action: wasAlreadyEnabled ? "ADMIN_2FA_ROTATED" : "ADMIN_2FA_ENABLED",
+            actorType: "ADMIN",
+            admin: admin._id,
+            description: `${wasAlreadyEnabled ? "Re-linked" : "Linked"} Google Authenticator 2FA for ${admin.name}`,
+        }).catch(() => {});
+
+        return res.json({
+            success: true,
+            message: "Google Authenticator linked successfully.",
+            admin: formatAdminResponse(admin),
+            backupCodes: plainCodes,
+        });
+    } catch (error) {
+        console.error("Verify 2FA setup error:", error);
+        res.status(500).json({ success: false, message: "Failed to verify Google Authenticator code" });
+    }
+};
+
+export const regenerateAdminBackupCodes = async (req, res) => {
+    try {
+        if (req.admin.isLegacyUserAdmin) {
+            return res.status(400).json({ success: false, message: "Not available for legacy accounts" });
+        }
+
+        const currentPassword = typeof req.body?.currentPassword === "string" ? req.body.currentPassword : "";
+        if (!currentPassword) {
+            return res.status(400).json({ success: false, message: "Current password is required" });
+        }
+
+        const admin = await Admin.findById(req.admin._id).select("+password +totpBackupCodes");
+        if (!admin) return res.status(404).json({ success: false, message: "Admin not found" });
+        if (!admin.totpEnabled) {
+            return res.status(400).json({ success: false, message: "Link Google Authenticator first" });
+        }
+
+        const match = await admin.matchPassword(currentPassword);
+        if (!match) {
+            return res.status(400).json({ success: false, message: "Current password is incorrect" });
+        }
+
+        const { plainCodes, storedEntries } = generateBackupCodes(8);
+        admin.totpBackupCodes = storedEntries;
+        await admin.save();
+
+        await ActivityLog.create({
+            action: "ADMIN_2FA_BACKUP_REGENERATED",
+            actorType: "ADMIN",
+            admin: admin._id,
+            description: `Regenerated 2FA recovery codes for ${admin.name}`,
+        }).catch(() => {});
+
+        return res.json({
+            success: true,
+            message: "New recovery codes generated. Save them in a safe place.",
+            backupCodes: plainCodes,
+            remainingBackupCodes: plainCodes.length,
+        });
+    } catch (error) {
+        console.error("Regenerate backup codes error:", error);
+        res.status(500).json({ success: false, message: "Failed to regenerate recovery codes" });
     }
 };
 
@@ -734,6 +1190,48 @@ export const changeAdminStaffStatus = async (req, res) => {
         res.json({ success: true, message: `Admin marked ${target.status}`, staff: formatAdminResponse(target) });
     } catch (error) {
         res.status(500).json({ success: false, message: "Failed to change admin status" });
+    }
+};
+
+export const resetStaff2FA = async (req, res) => {
+    try {
+        if (req.params.id === String(req.admin._id)) {
+            return res.status(400).json({
+                success: false,
+                message: "Use My Admin Account to re-link your own Google Authenticator.",
+            });
+        }
+
+        const target = await Admin.findById(req.params.id);
+        if (!target) return res.status(404).json({ success: false, message: "Admin account not found" });
+
+        target.totpEnabled = false;
+        target.totpSecret = null;
+        target.totpPendingSecret = null;
+        target.totpPendingCreatedAt = null;
+        target.totpVerifiedAt = null;
+        target.totpLastUsedStep = null;
+        target.totpFailedAttempts = 0;
+        target.totpLockedUntil = null;
+        target.totpBackupCodes = [];
+        target.tokenVersion = Number(target.tokenVersion || 0) + 1;
+        await target.save();
+
+        await ActivityLog.create({
+            action: "ADMIN_2FA_RESET",
+            actorType: "ADMIN",
+            admin: req.admin._id,
+            description: `Reset Google Authenticator 2FA for ${target.name} (${target.role})`,
+            metadata: { targetAdminId: target._id },
+        }).catch(() => {});
+
+        res.json({
+            success: true,
+            message: `Google Authenticator reset for ${target.name}. They will be prompted to link a new device on next login.`,
+            staff: formatAdminResponse(target),
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: "Failed to reset Google Authenticator for staff account" });
     }
 };
 
